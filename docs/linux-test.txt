@@ -1,0 +1,48 @@
+./build/invariants
+PASS 100000 simulated events, 13160 balanced acquisitions/releases
+sh tests/scenarios.sh ./build/mini32
+PASS default
+PASS physical
+PASS alien-virtual
+PASS unknown
+PASS no-outputs
+PASS placeholder
+PASS mode
+PASS idempotent
+PASS rejection
+PASS rejection-retry
+PASS low-resolution
+PASS wrong-rate
+PASS unknown-rate
+PASS unknown-manual-only
+PASS timeout
+PASS edge
+PASS double-stop
+PASS hotplug
+PASS during-creation
+PASS mirrored
+PASS brief-loss
+PASS persistent-loss
+PASS reconnect-model
+PASS drift
+PASS read-error
+PASS restart-off
+PASS toggle-unavailable
+PASS countdown
+PASS cancel
+PASS restore
+PASS restore-blocked
+PASS restore-failure
+PASS restore-unknown
+PASS restore-stop
+PASS save-fails
+PASS disarm-fails
+PASS invalid input
+37 scenarios passed (simulation only)
+./build/mini32 --simulate start +1 keep +60 stop
+模拟 t=0 open 待机 owned=0 created=0 dropped=0 restore=0 | 待机，尚未创建 | #9 主屏  1920×1080  /  1920×1080 px  60.00 Hz  疑似占位
+模拟 t=0 start 核验中 owned=32 created=1 dropped=0 restore=0 | 等待唯一活动屏与目标模式 | #32 主屏  1920×1280  /  3840×2560 px  60.00 Hz
+模拟 t=1 +1 待确认 owned=32 created=1 dropped=0 restore=0 | 画面正常请点「保留」，超时自动释放 | #32 主屏  1920×1280  /  3840×2560 px  60.00 Hz
+模拟 t=1 keep 保持中 owned=32 created=1 dropped=0 restore=0 | 本屏已核验 | #32 主屏  1920×1280  /  3840×2560 px  60.00 Hz
+模拟 t=61 +60 保持中 owned=32 created=1 dropped=0 restore=0 | 本屏已核验 | #32 主屏  1920×1280  /  3840×2560 px  60.00 Hz
+模拟 t=61 stop 待机 owned=0 created=1 dropped=1 restore=0 | 已停止，检查下方在线列表 | #9 主屏  1920×1080  /  1920×1080 px  60.00 Hz  疑似占位

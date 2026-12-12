@@ -1,0 +1,15 @@
+version = 1
+name = "Mini32"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Run"
+icon = "run"
+command = "make check"
+
+[[actions]]
+name = "Mac 构建与只读检查"
+icon = "tool"
+command = "make mac-check"
