@@ -91,9 +91,53 @@ static void testModeBackend(void) {
     writes = 0;
     puts("PASS macOS mode backend with fake CoreGraphics: list, 2x selection, error, rollback, no leaks");
 }
+static pid_t sentPID;
+static int sentSig, signalCalls;
+static int recordSignal(pid_t pid, int sig) {
+    sentPID = pid;
+    sentSig = sig;
+    ++signalCalls;
+    return 0;
+}
+static void testStopInDirectory(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"mini32-stop-test-%@", NSUUID.UUID.UUIDString]];
+    assert([fm createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+    NSString *restoreFile = [tmpDir stringByAppendingPathComponent:@"restore-v1"];
+    assert([[@"huawei\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:restoreFile atomically:YES]);
+    assert([fm fileExistsAtPath:restoreFile]);
+    signalCalls = 0;
+    assert(stopInDirectory(tmpDir, "/Mini32", recordSignal) == 0);
+    assert(signalCalls == 0 && ![fm fileExistsAtPath:restoreFile]);
+
+    NSString *lockFile = [tmpDir stringByAppendingPathComponent:@"owner.lock"];
+    int lockFd = open(lockFile.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    assert(lockFd >= 0 && flock(lockFd, LOCK_EX | LOCK_NB) == 0);
+    assert(stopInDirectory(tmpDir, "/Mini32", recordSignal) == 1);
+    assert(signalCalls == 0);
+
+    assert(writeOwnerPID(lockFd, getpid()));
+    assert(stopInDirectory(tmpDir, "/Mini32", recordSignal) == 1);
+    assert(signalCalls == 0);
+
+    NSString *selfSuffix = [@"/" stringByAppendingString:NSProcessInfo.processInfo.processName];
+    assert([selfSuffix isEqualToString:@"/menu-test"] || [selfSuffix isEqualToString:@"/menu-test-sanitized"]);
+    assert(stopInDirectory(tmpDir, selfSuffix.UTF8String, recordSignal) == 0);
+    assert(signalCalls == 1 && sentPID == getpid() && sentSig == SIGUSR1);
+
+    close(lockFd);
+    assert([fm removeItemAtPath:tmpDir error:NULL]);
+    puts("PASS isolated --stop & owner.lock PID guard: stale restore cleanup, legacy empty lock, suffix check, SIGUSR1");
+}
 int main(void) {
     @autoreleasepool {
         testModeBackend();
+        testStopInDirectory();
+        assert(!transientPhase(IDLE) && !transientPhase(LIVE) && !transientPhase(DIRECT) && !transientPhase(TV_ONLY));
+        assert(transientPhase(COUNTDOWN) && transientPhase(STABILIZING) && transientPhase(SWITCHING) &&
+               transientPhase(CHECKING) && transientPhase(TRIAL) && transientPhase(MODE_CHECK) &&
+               transientPhase(MODE_TRIAL) && transientPhase(UNPLUG_WAIT) && transientPhase(REPLUG_WAIT));
         state = (Mini){.io={testScan,testCreate,testDrop,testSave,changeMode,restoreMode,testHotplugPref}};
         Controller *controller = [Controller new];
         NSMenu *menu = [controller buildMenu];
@@ -121,9 +165,10 @@ int main(void) {
         }
         assert(count == PROFILE_COUNT);
         [controller event:OPEN];
+        assert(state.phase == IDLE && ![controller hasActivity]);
         for (unsigned i=0; i<count; ++i) assert(!rows[i].enabled);
         [controller coexistClicked:nil];
-        assert(state.host.id == 3 && state.phase == IDLE);
+        assert(state.host.id == 3 && state.phase == IDLE && ![controller hasActivity]);
         for (unsigned i=0; i<count; ++i) assert(rows[i].enabled);
         // A real time delay is unnecessary: inject the shared monotonic timestamps.
         assert([rows[PROFILE_SHENZHOU_900].title containsString:@"临时切换海信"]);
@@ -147,7 +192,7 @@ int main(void) {
             bool expectWait = state.owned || state.change.saved || id == PROFILE_SHENZHOU || id == PROFILE_SHENZHOU_900;
             [controller choose:rows[id]];
             if (expectWait) {
-                assert(state.phase == STABILIZING && held == PROFILE_COUNT && cancel.enabled);
+                assert(state.phase == STABILIZING && held == PROFILE_COUNT && cancel.enabled && [controller hasActivity]);
                 assert([cancel.title containsString:@"停止切换"]);
                 double start = state.stableSince;
                 for (int i=1; i<=HOST_STABLE_SEC; ++i) {
@@ -157,25 +202,25 @@ int main(void) {
                 }
             }
             if (id == PROFILE_SHENZHOU) {
-                assert(state.phase == DIRECT && !state.owned && held == PROFILE_COUNT);
+                assert(state.phase == DIRECT && !state.owned && held == PROFILE_COUNT && ![controller hasActivity]);
                 assert([cancel.title containsString:@"退出直用"] && !canToggleRestore(&state));
             } else if (id == PROFILE_SHENZHOU_900) {
-                assert(state.phase == MODE_CHECK && !state.owned && held == PROFILE_COUNT);
+                assert(state.phase == MODE_CHECK && !state.owned && held == PROFILE_COUNT && [controller hasActivity]);
                 assert(accept.hidden && [cancel.title containsString:@"恢复原分辨率"]);
                 [controller event:TICK];
-                assert(state.phase == MODE_TRIAL && currentMode == &largeMode && retained == 1);
+                assert(state.phase == MODE_TRIAL && currentMode == &largeMode && retained == 1 && [controller hasActivity]);
                 assert(!accept.hidden && accept.enabled && [accept.title containsString:@"保留主屏分辨率"]);
                 [controller keep:nil];
-                assert(state.phase == DIRECT && !canToggleRestore(&state) && accept.hidden);
+                assert(state.phase == DIRECT && !canToggleRestore(&state) && accept.hidden && ![controller hasActivity]);
             } else {
-                assert(held == id && state.phase == CHECKING);
+                assert(held == id && state.phase == CHECKING && [controller hasActivity]);
                 for (unsigned i=0; i<count; ++i) assert(!rows[i].enabled);
                 [controller event:TICK];
                 if (!confirmed[id]) {
-                    assert(state.phase == TRIAL && state.mirrored);
+                    assert(state.phase == TRIAL && state.mirrored && [controller hasActivity]);
                     [controller keep:nil];
                 }
-                assert(state.phase == LIVE && state.mirrored);
+                assert(state.phase == LIVE && state.mirrored && ![controller hasActivity]);
                 assert(canToggleRestore(&state));
             }
             confirmed[id] = true;
@@ -186,9 +231,11 @@ int main(void) {
         }
         for (unsigned i=0; i<count; ++i) assert(confirmed[i]);
         [controller choose:rows[PROFILE_SHENZHOU]];
-        assert(state.phase == STABILIZING);
+        assert(state.phase == STABILIZING && [controller hasActivity]);
         [controller stop:nil];
-        assert(state.phase == IDLE && held == PROFILE_COUNT && !cancel.enabled);
+        assert(state.phase == IDLE && held == PROFILE_COUNT && !cancel.enabled && ![controller hasActivity]);
+        [controller endActivity];
+        assert(![controller hasActivity]);
         assert(![rows[PROFILE_SHENZHOU_900].title containsString:@"临时切换海信"]);
         for (unsigned i=0; i<count; ++i) assert(!rows[i].enabled);
         assert(writes == 4 && !retained && currentMode == &panel);
@@ -210,22 +257,22 @@ int main(void) {
         currentMode = &panel;
         act(&state, TICK, now+6);
         [controller render];
-        assert(state.phase == UNPLUG_WAIT && state.takeover && state.view.list[0].id == 88);
+        assert(state.phase == UNPLUG_WAIT && state.takeover && state.view.list[0].id == 88 && [controller hasActivity]);
         assert(!retained && !state.change.saved && baselineWrites == writes);
         assert([cancel.title containsString:@"停止本次 HDMI 接管"] && cancel.enabled && accept.hidden);
         for (unsigned j=0; j<count; ++j) assert(!rows[j].enabled);
         for (int n=7; n<=10; n++) act(&state, TICK, now+n);
         [controller render];
-        assert(state.phase == LIVE && held == PROFILE_SHENZHOU_900 && state.view.n == 1);
+        assert(state.phase == LIVE && held == PROFILE_SHENZHOU_900 && state.view.n == 1 && ![controller hasActivity]);
         assert(accept.hidden && !state.restore && !state.takeover && cable.state);
         assert(rows[PROFILE_SHENZHOU_900].state && !rows[PROFILE_SHENZHOU_900].enabled);
         disconnected = false;
         act(&state, TICK, now+11);
         [controller render];
-        assert(state.phase == REPLUG_WAIT && held == PROFILE_COUNT && cancel.enabled);
+        assert(state.phase == REPLUG_WAIT && held == PROFILE_COUNT && cancel.enabled && [controller hasActivity]);
         for (int n=12; n<=14; n++) act(&state,TICK,now+n);
         [controller render];
-        assert(state.phase == DIRECT && state.profile == PROFILE_SHENZHOU && state.host.id == 3);
+        assert(state.phase == DIRECT && state.profile == PROFILE_SHENZHOU && state.host.id == 3 && ![controller hasActivity]);
         assert(rows[PROFILE_SHENZHOU].state && !rows[PROFILE_SHENZHOU_900].state);
         assert(writes == baselineWrites && !retained && !state.owned && !state.change.saved);
         disconnected = true;
@@ -257,7 +304,7 @@ int main(void) {
         now = state.stableSince;
         for (int i=1; i<=3; ++i) act(&state,TICK,now+i);
         [controller render];
-        assert(state.phase == TV_ONLY && state.host.id == 3 && state.profile == PROFILE_HUAWEI);
+        assert(state.phase == TV_ONLY && state.host.id == 3 && state.profile == PROFILE_HUAWEI && ![controller hasActivity]);
         assert(accept.hidden && cancel.enabled && [cancel.title containsString:@"保留海信"]);
         assert([menu.itemArray[0].title containsString:@"直用海信"]);
         assert([menu.itemArray[1].title containsString:@"拔线后恢复华为"]);
@@ -268,7 +315,28 @@ int main(void) {
         assert(state.phase == LIVE && held == PROFILE_HUAWEI && rows[PROFILE_HUAWEI].state);
         assert(!state.restore && writes == baselineWrites && !retained);
         [controller stop:nil];
-        assert(!state.owned && held == PROFILE_COUNT);
+        assert(!state.owned && held == PROFILE_COUNT && ![controller hasActivity]);
+
+        disconnected = false;
+        [controller event:TICK];
+        [controller coexistClicked:nil];
+        [controller choose:rows[PROFILE_IPAD]];
+        assert(state.phase == CHECKING && [controller hasActivity]);
+        [controller endActivity];
+        assert(![controller hasActivity]);
+        [controller endActivity];
+        assert(![controller hasActivity]);
+        displayReconfigured(3, kCGDisplayBeginConfigurationFlag, (__bridge void *)controller);
+        assert(state.phase == CHECKING && ![controller hasActivity]);
+        displayReconfigured(3, kCGDisplayAddFlag, (__bridge void *)controller);
+        assert(state.phase == TRIAL && [controller hasActivity]);
+        [controller keep:nil];
+        assert(state.phase == LIVE && ![controller hasActivity]);
+        [controller screensDidWake:nil];
+        assert(state.phase == LIVE && ![controller hasActivity]);
+        [controller stop:nil];
+        assert(state.phase == IDLE && held == PROFILE_COUNT && ![controller hasActivity]);
+        puts("PASS App Nap activity lifecycle & displayReconfigured begin-flag filter");
         puts("PASS Huawei menu: same display, new Keep label, TV-only status and automatic return");
         puts("PASS AppKit in-memory menu: 6 direct actions, #3 coexistence, stable wait, direct host, manual trial, stop");
     }

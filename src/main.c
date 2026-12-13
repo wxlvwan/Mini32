@@ -6,7 +6,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--simulate"))
         return simulate(argc - 2, argv + 2);
     if (argc > 1 && !strcmp(argv[1], "--help")) {
-        puts("Mini32 0.11.0 三设备 HDMI 自动接管版 | macOS 默认打开菜单栏应用，--safe 清除虚拟屏恢复并待机，--inspect 只读\n"
+        puts("Mini32 0.12.0 常驻兜底与应急停止版 | macOS 默认打开菜单栏应用，--safe 清除虚拟屏恢复并待机，--stop 停止运行中实例并还原，--inspect 只读\n"
              "离线演练 --simulate ipad +1 keep huawei +1 keep shenzhou +1 keep ipad +1 stop\n"
              "标准 ipad（1584×1100）huawei（1920×1280，兼容 start）shenzhou（1920×1080）\n"
              "大字 ipad-900（1296×900）huawei-1064（1596×1064）shenzhou-900（1600×900）\n"

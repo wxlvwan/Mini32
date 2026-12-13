@@ -67,3 +67,16 @@ static CGError onlineStub(uint32_t max, CGDirectDisplayID *ids, uint32_t *n) {
 #define CGDisplayModeRetain(m) retainStub((Screen *)(m))
 #define CGDisplayModeRelease releaseStub
 #define CGDisplaySetDisplayMode setStub
+static int registeredReconfigCallbacks;
+static CGError registerReconfigStub(CGDisplayReconfigurationCallBack callback, void *userInfo) {
+    assert(callback && userInfo);
+    ++registeredReconfigCallbacks;
+    return kCGErrorSuccess;
+}
+static CGError removeReconfigStub(CGDisplayReconfigurationCallBack callback, void *userInfo) {
+    assert(callback && userInfo && registeredReconfigCallbacks > 0);
+    --registeredReconfigCallbacks;
+    return kCGErrorSuccess;
+}
+#define CGDisplayRegisterReconfigurationCallback registerReconfigStub
+#define CGDisplayRemoveReconfigurationCallback removeReconfigStub

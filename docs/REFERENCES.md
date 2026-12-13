@@ -6,6 +6,7 @@
 
 [Apple Quartz Display Services](https://developer.apple.com/documentation/coregraphics/quartz-display-services) 提供显示列表、模式与配置操作。[显示模式接口](https://developer.apple.com/documentation/coregraphics/cgdisplaymode?language=objc) 能分别读取逻辑尺寸和像素尺寸。[ScreenCaptureKit](https://developer.apple.com/documentation/ScreenCaptureKit?language=objc) 的重点是采集。本次查阅未找到公开、适用于在宿主 Mac 当前桌面新增独立屏幕的等效创建接口。没有把虚拟机来宾显示或视频采集当作宿主显示创建。
 
+- 0.12.0 仅在倒计时、核验、稳定与接管等待等过渡状态通过 `NSProcessInfo` 声明 `NSActivityUserInitiatedAllowingIdleSystemSleep`，防止后台 App Nap 合并定时器导致采样间隔超过 1.8 秒重置；进入稳态或待机立即释放，不阻止系统休眠。同时注册 `CGDisplayRegisterReconfigurationCallback`（忽略 `kCGDisplayBeginConfigurationFlag`）与 `NSWorkspaceScreensDidWakeNotification` 作为 `TICK` 补充唤醒源。进程生命周期与应急控制方面，通过主队列 `dispatch_source_t` 捕获 `SIGTERM` / `SIGINT` 执行 `QUIT` 还原退出，捕获 `SIGUSR1` 执行 `STOP` 还原待机；`owner.lock` 以 `O_CLOEXEC` 打开并写入当前 PID，`--stop` 在确认锁被占用后通过 `proc_pidpath` 校验目标可执行文件路径结尾为 `/Mini32` 再发送 `SIGUSR1`。
 - 只读路径使用 CGGetOnlineDisplayList、CGDisplayCopyDisplayMode 及相关公开查询。读出的是系统报告值，不能推导 RustDesk 客户端帧率、清晰度、色彩或码率。
 - 创建路径只在 src/mac.m。通过 NSClassFromString 查找 CGVirtualDisplayDescriptor、CGVirtualDisplayMode、CGVirtualDisplaySettings 和 CGVirtualDisplay。每次只提交 src/mini.c 中选定的一档逻辑模式，HiDPI 为 1，最大像素宽、高均为逻辑值的两倍。每档使用固定的产品和序列值。无头华为沿用 0.1.0 的标识。0.4.1 起，共存模式的产品和序列值各加 16，避免与无头档共用同一个标识。系统是否会保留或重排桌面仍需现场核实。强引用只持有一个对象，切换时先清空引用并确认旧屏离线。标识是本原型自定的，不保证与所有第三方设备唯一。
 - 0.11.0 将同一热插拔偏好扩展至华为和 iPad 的两档。拔线时仅跟踪本进程已持有的虚拟显示对象，由在线编号、主屏、活动状态、镜像状态、逻辑尺寸、像素和刷新率共同核验。当前对象不重建，原确认期限不延长。接回海信时释放本进程持有的对象，等待系统恢复电视自身模式。华为和 iPad 的虚拟分辨率只适用于虚拟屏，绝不作为物理模式提交。已确认档位只在当前会话内用于下一次拔线。

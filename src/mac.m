@@ -4,8 +4,12 @@
 #include <IOKit/graphics/IOGraphicsTypes.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
+#include <limits.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -38,6 +42,7 @@
 static id<MDisplay> retainedScreen;
 static NSString *flagPath;
 static Mini state;
+static dispatch_source_t termSource, intSource, usr1Source;
 static NSString *label(const char *s) { return [NSString stringWithUTF8String:s]; }
 static Screen withMode(Screen s, CGDisplayModeRef mode) {
     s.w = CGDisplayModeGetWidth(mode);
@@ -237,6 +242,89 @@ static bool loadProfile(ProfileID *profile, Screen *host, bool *mirrored) {
     return decodeRestore(key, (size_t)st.st_size, profile, host, mirrored);
 }
 static double seconds(void) { return NSProcessInfo.processInfo.systemUptime; }
+static bool transientPhase(Phase p) {
+    return p != IDLE && p != LIVE && p != DIRECT && p != TV_ONLY;
+}
+static bool writeOwnerPID(int fd, pid_t pid) {
+    if (pid <= 0 || ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) != 0) return false;
+    char buf[32];
+    int len = snprintf(buf, sizeof buf, "%ld\n", (long)pid);
+    if (len <= 0 || (size_t)len >= sizeof buf) return false;
+    size_t off = 0;
+    while (off < (size_t)len) {
+        ssize_t n = write(fd, buf + off, (size_t)len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        off += (size_t)n;
+    }
+    return true;
+}
+static int stopInDirectory(NSString *dir, const char *expectedExecSuffix, int (*sendSignal)(pid_t, int)) {
+    NSString *lockPath = [dir stringByAppendingPathComponent:@"owner.lock"];
+    int fd = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        fprintf(stderr, "无法打开运行锁: %s\n", strerror(errno));
+        return 1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        NSString *restorePath = [dir stringByAppendingPathComponent:@"restore-v1"];
+        if (unlink(restorePath.fileSystemRepresentation) != 0 && errno != ENOENT) {
+            fprintf(stderr, "无法清除启动恢复标记: %s\n", strerror(errno));
+            close(fd);
+            return 1;
+        }
+        close(fd);
+        fputs("Mini32 未在运行，已清除启动恢复标记\n", stdout);
+        return 0;
+    }
+    if (errno != EWOULDBLOCK && errno != EAGAIN) {
+        fprintf(stderr, "检查运行锁失败: %s\n", strerror(errno));
+        close(fd);
+        return 1;
+    }
+    char buf[32];
+    ssize_t n = lseek(fd, 0, SEEK_SET) == 0 ? read(fd, buf, sizeof buf - 1) : -1;
+    char *end = NULL;
+    errno = 0;
+    long parsed = 0;
+    if (n > 0) {
+        buf[n] = '\0';
+        parsed = strtol(buf, &end, 10);
+    }
+    bool validPID = n > 0 && buf[0] >= '0' && buf[0] <= '9' && errno == 0 &&
+                    parsed > 1 && parsed <= INT_MAX &&
+                    end > buf && (*end == '\0' || (*end == '\n' && end[1] == '\0'));
+    if (!validPID) {
+        close(fd);
+        fputs("检测到运行中的旧版 Mini32（无 PID 记录），请从菜单栏或活动监视器停止\n", stderr);
+        return 1;
+    }
+    pid_t pid = (pid_t)parsed;
+    if (expectedExecSuffix && expectedExecSuffix[0]) {
+        char pathBuf[PROC_PIDPATHINFO_MAXSIZE];
+        memset(pathBuf, 0, sizeof pathBuf);
+        int ret = proc_pidpath(pid, pathBuf, sizeof pathBuf);
+        size_t pathLen = ret > 0 ? strlen(pathBuf) : 0;
+        size_t suffixLen = strlen(expectedExecSuffix);
+        if (pathLen < suffixLen ||
+            strcmp(pathBuf + pathLen - suffixLen, expectedExecSuffix) != 0) {
+            close(fd);
+            fputs("锁文件记录的进程路径不匹配 Mini32，已拒绝发送信号\n", stderr);
+            return 1;
+        }
+    }
+    if (!sendSignal || sendSignal(pid, SIGUSR1) != 0) {
+        int err = errno;
+        close(fd);
+        fprintf(stderr, "发送停止信号失败: %s\n", strerror(err));
+        return 1;
+    }
+    close(fd);
+    fputs("已通知运行中的 Mini32 停止虚拟屏并还原主屏分辨率\n", stdout);
+    return 0;
+}
 
 static LoginStatus loginStatus(void) {
     switch (SMAppService.mainAppService.status) {
@@ -256,10 +344,32 @@ static LoginStatus loginStatus(void) {
     NSMenuItem *keep, *stop, *toggle, *coexist, *copyFailure, *hotplug;
     NSMenuItem *loginItem, *loginError, *loginSteps, *loginSettings, *revealApp;
     LoginStatus shownLogin;
+    id<NSObject> activity;
 }
+- (BOOL)hasActivity;
+- (void)endActivity;
+- (void)event:(Event)e;
 @end
 
+static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *userInfo) {
+    (void)display;
+    if ((flags & kCGDisplayBeginConfigurationFlag) || !userInfo) return;
+    Controller *controller = (__bridge Controller *)userInfo;
+    if (NSThread.isMainThread) {
+        [controller event:TICK];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^(void) { [controller event:TICK]; });
+    }
+}
+
 @implementation Controller
+- (BOOL)hasActivity { return activity != nil; }
+- (void)endActivity {
+    if (activity) {
+        [NSProcessInfo.processInfo endActivity:activity];
+        activity = nil;
+    }
+}
 - (NSMenuItem *)item:(NSString *)title action:(SEL)action {
     NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
     it.target = self;
@@ -431,6 +541,14 @@ static LoginStatus loginStatus(void) {
     toggle.state = m->restore ? NSControlStateValueOn :
                    (m->resumeRestore ? NSControlStateValueMixed : NSControlStateValueOff);
     toggle.enabled = canToggleRestore(m);
+    if (transientPhase(m->phase) && !activity) {
+        activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                              reason:@"Mini32 display transition"];
+    } else if (!transientPhase(m->phase) && activity) {
+        [NSProcessInfo.processInfo endActivity:activity];
+        activity = nil;
+    }
 }
 - (void)event:(Event)e {
     act(&state, e, seconds());
@@ -447,6 +565,7 @@ static LoginStatus loginStatus(void) {
 - (void)coexistClicked:(id)sender { (void)sender; [self event:COEXIST]; }
 - (void)quit:(id)sender { [NSApp terminate:sender]; }
 - (void)tick:(NSTimer *)timer { (void)timer; [self event:TICK]; }
+- (void)screensDidWake:(NSNotification *)note { (void)note; [self event:TICK]; }
 // Keep menu construction independent of the status bar and the display backend.
 - (NSMenu *)buildMenu {
     menu = [[NSMenu alloc] init];
@@ -492,14 +611,32 @@ static LoginStatus loginStatus(void) {
     [self refreshLoginItem];
     [self event:OPEN];
     icon.menu = menu;
+    CGDisplayRegisterReconfigurationCallback(displayReconfigured, (__bridge void *)self);
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+                                                       selector:@selector(screensDidWake:)
+                                                           name:NSWorkspaceScreensDidWakeNotification
+                                                         object:nil];
     NSTimer *timer = [NSTimer timerWithTimeInterval:1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 - (void)applicationWillTerminate:(NSNotification *)note {
     (void)note;
+    CGDisplayRemoveReconfigurationCallback(displayReconfigured, (__bridge void *)self);
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self
+                                                              name:NSWorkspaceScreensDidWakeNotification
+                                                            object:nil];
     act(&state, QUIT, seconds());
+    [self endActivity];
 }
 @end
+static dispatch_source_t installSignal(int sig, dispatch_block_t handler) {
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)sig, 0, dispatch_get_main_queue());
+    if (src) {
+        dispatch_source_set_event_handler(src, handler);
+        dispatch_resume(src);
+    }
+    return src;
+}
 int macEntry(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2 && !strcmp(argv[1],"--inspect")) {
@@ -528,15 +665,28 @@ int macEntry(int argc, char **argv) {
             }
             return 0;
         }
+        NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Mini32"];
+        if (argc == 2 && !strcmp(argv[1], "--stop")) {
+            if (![NSFileManager.defaultManager fileExistsAtPath:dir]) {
+                fputs("Mini32 未在运行，已清除启动恢复标记\n", stdout);
+                return 0;
+            }
+            return stopInDirectory(dir, "/Mini32", kill);
+        }
         bool safe = argc == 2 && !strcmp(argv[1],"--safe");
         if (argc > 1 && !safe && strncmp(argv[1], "-psn_", 5)) return 2;
-        NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Mini32"];
         if (![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES
                                                     attributes:nil error:NULL]) return 1;
         NSString *path = [dir stringByAppendingPathComponent:@"owner.lock"];
-        int fd = open(path.fileSystemRepresentation, O_RDWR|O_CREAT|O_NOFOLLOW, 0600);
-        if (fd < 0 || flock(fd, LOCK_EX|LOCK_NB) != 0) {
+        int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            if (fd >= 0) close(fd);
             fputs("Mini32 已在运行或无法获得锁\n",stderr);
+            return 1;
+        }
+        if (!writeOwnerPID(fd, getpid())) {
+            close(fd);
+            fputs("无法写入运行锁 PID\n", stderr);
             return 1;
         }
         flagPath = [dir stringByAppendingPathComponent:@"restore-v1"];
@@ -547,7 +697,23 @@ int macEntry(int argc, char **argv) {
         NSApplication *app = NSApplication.sharedApplication;
         __attribute__((objc_precise_lifetime)) Controller *delegate = [Controller new];
         app.delegate = delegate;
+        signal(SIGTERM, SIG_IGN);
+        signal(SIGINT, SIG_IGN);
+        signal(SIGUSR1, SIG_IGN);
+        dispatch_block_t terminateCleanly = ^(void) {
+            act(&state, QUIT, seconds());
+            [delegate endActivity];
+            [NSApp terminate:nil];
+        };
+        termSource = installSignal(SIGTERM, terminateCleanly);
+        intSource = installSignal(SIGINT, terminateCleanly);
+        usr1Source = installSignal(SIGUSR1, ^(void) {
+            [delegate event:STOP];
+        });
         [app run];
+        if (termSource) dispatch_source_cancel(termSource);
+        if (intSource) dispatch_source_cancel(intSource);
+        if (usr1Source) dispatch_source_cancel(usr1Source);
         close(fd);
         return 0;
     }
