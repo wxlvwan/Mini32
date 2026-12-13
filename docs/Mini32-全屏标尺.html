@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Mini32 · 全屏标尺</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#f3f6fd;background:#101c2d}
+html,body{width:100%;height:100%;margin:0;overflow:hidden}
+body{background:linear-gradient(90deg,#101c2d 0 25%,#122c40 25% 75%,#101c2d 75%);font-variant-numeric:tabular-nums}
+main{position:relative;height:100%;width:100%;isolation:isolate}
+main:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#bdd7ee1c 1px,transparent 1px) 0 0/5% 100%;z-index:-1}
+header,footer,.heading,.guide,.status{position:absolute;left:50%;transform:translate(-50%,-50%);text-align:center}
+header,footer{width:94%;display:flex;justify-content:space-between;align-items:center;color:#b3c6d8;font-size:clamp(12px,1.52vh,19px)}
+header{top:5%}footer{top:95%}header strong{font-weight:640;color:#f3f6fd;font-size:1.18em;letter-spacing:.04em}
+.row{display:grid;grid-template-columns:repeat(20,minmax(0,1fr));width:100%;position:absolute;transform:translateY(-50%);height:8vh;align-items:stretch;margin:0;background:#1b3046}
+.row:nth-of-type(1){top:15%}.row:nth-of-type(2){top:50%;height:11vh}.row:nth-of-type(3){top:85%}
+.cell{position:relative;display:grid;place-items:center;border-right:1px solid #101c2d;color:#c6d8ea;background:#1f364d;font:600 min(2.1vw,3.65vh)/1 ui-monospace,"SF Mono",Menlo,monospace}
+.cell:nth-child(even){background:#253f58}
+.cell.core{background:#155353;color:#b4fff2}.cell.core:nth-child(even){background:#175e5e}
+.cell:before,.cell:after{position:absolute;left:0;right:0;content:"";height:9%;background:linear-gradient(to right,currentColor 1px,transparent 1px) 0 0/20% 100%;opacity:.5}
+.cell:before{top:0}.cell:after{bottom:0}
+.row.main .cell{background:#d2dfec;color:#19354b;font-size:min(2.45vw,4.6vh)}
+.row.main .cell.core{background:#77e3ca;color:#0a3f40}
+.cell:nth-child(6){box-shadow:inset 3px 0 #ffcf75}.cell:nth-child(15){box-shadow:inset -3px 0 #ffcf75}
+.heading{top:35%;width:49%}.guide{top:65%;width:49%}
+h1,h2,p{margin:0}
+h1{font-size:clamp(17px,min(2.05vw,3.65vh),46px);font-weight:640;letter-spacing:.035em}
+h2{font-size:clamp(14px,min(1.5vw,2.65vh),32px);font-weight:580}
+p{margin-top:1.05vh;color:#c5d7e5;font-size:clamp(11px,min(1.08vw,1.9vh),22px);line-height:1.45}
+.status{top:24%;color:#ffd489;width:90%;font-size:clamp(11px,1.55vh,20px)}
+.ready .status{color:#93e8d2}
+button{appearance:none;border:0;border-radius:7px;padding:.95vh 1.35vw;background:#7ee9d3;color:#092c2b;cursor:pointer;font-family:inherit;font-size:clamp(14px,2vh,24px);font-weight:620;line-height:1.4}
+button:focus-visible{outline:3px solid white;outline-offset:3px}
+button:hover{background:#a0f4e0}
+#exit{background:transparent;border:1px solid #7894ae;border-radius:6px;color:#e5f3ff;font-size:inherit;padding:.5vh .9vw}
+#exit:hover{background:#25415b}
+[hidden]{display:none!important}
+@media(max-width:850px),(max-height:550px){.heading,.guide{width:94%}.status{top:23%}p{margin-top:.55vh}footer,header{font-size:10px}.heading h1{font-size:17px}.guide h2{font-size:14px}#hint{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>Mini32　／　全屏标尺</strong><span>神舟　·　横向可见范围</span></header>
+<div class="status" role="status" id="status">请在被控 Mac 的浏览器里打开</div>
+<div class="heading"><h1 id="title">先将这张标尺铺满 Mac 桌面</h1>
+<p id="note">RustDesk 保持原始尺寸，浏览器缩放用 100%。</p></div>
+<section class="row" aria-hidden="true"></section>
+<section class="row main" aria-label="每格占全屏宽度的百分之五"></section>
+<section class="row" aria-hidden="true"></section>
+<div class="guide">
+<button type="button" id="start">进入全屏标尺</button>
+<h2 hidden id="read">只读同一排最左和最右的完整数字</h2>
+<p id="hint">请在 Mac 的浏览器中打开此文件，点击上方按钮。</p>
+</div>
+<footer><span>20 格等宽　·　每格占屏宽 5%</span><span>退出按 Esc　·　不更改显示器设置</span><button type="button" hidden id="exit">退出全屏</button></footer>
+</main>
+<script>
+const get=id=>document.getElementById(id);
+for(const row of document.querySelectorAll('.row')){
+  for(let n=1;n<=20;n++){
+    const cell=document.createElement('span');
+    cell.className='cell'+(n>=6 && n<=15?' core':'');
+    cell.textContent=String(n).padStart(2,'0');
+    row.appendChild(cell);
+  }
+}
+function update(){
+  const w=window.innerWidth;
+  const full=!!(document.fullscreenElement||document.webkitFullscreenElement);
+  const wide=Math.abs(w-screen.width)<=2;
+  const ready=full||wide;
+  document.body.classList.toggle('ready',ready);
+  get('start').hidden=ready;
+  get('exit').hidden=!full;
+  get('read').hidden=!ready;
+  get('status').textContent=ready?'标尺已铺满宽度　·　每格 5%':'请先铺满 Mac 的屏幕宽度';
+  get('title').textContent=ready?'看同一排数字，从几到几？':'先将这张标尺铺满 Mac 桌面';
+  get('note').textContent=ready?'三排刻度完全相同，任选看得最清楚的一排。':'RustDesk 保持原始尺寸，浏览器缩放用 100%。';
+  get('hint').textContent=ready?'停住鼠标，忽略被边缘截断的数字。读完可按 Esc 退出。':'在被控 Mac 的浏览器中打开此文件，点击上方按钮。';
+}
+function fallback(){
+  get('hint').textContent='若无法全屏，请用 Mac 浏览器单独打开，将窗口拉满屏幕宽度。';
+}
+get('start').addEventListener('click',async()=>{
+  const el=document.documentElement, enter=el.requestFullscreen||el.webkitRequestFullscreen;
+  if(!enter){fallback();return;}
+  try{await enter.call(el);update();}catch(e){fallback();}
+});
+get('exit').addEventListener('click',()=>{
+  const leave=document.exitFullscreen||document.webkitExitFullscreen;
+  if(leave)leave.call(document);
+});
+window.addEventListener('resize',update);
+document.addEventListener('fullscreenchange',update);
+document.addEventListener('webkitfullscreenchange',update);
+update();
+</script>
+</body></html>

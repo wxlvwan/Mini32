@@ -1,10 +1,14 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ServiceManagement/ServiceManagement.h>
+#include <IOKit/graphics/IOGraphicsTypes.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "mini.h"
 
@@ -34,6 +38,16 @@
 static id<MDisplay> retainedScreen;
 static NSString *flagPath;
 static Mini state;
+static NSString *label(const char *s) { return [NSString stringWithUTF8String:s]; }
+static Screen withMode(Screen s, CGDisplayModeRef mode) {
+    s.w = CGDisplayModeGetWidth(mode);
+    s.h = CGDisplayModeGetHeight(mode);
+    s.pw = CGDisplayModeGetPixelWidth(mode);
+    s.ph = CGDisplayModeGetPixelHeight(mode);
+    s.hz = CGDisplayModeGetRefreshRate(mode);
+    s.modeID = CGDisplayModeGetIODisplayModeID(mode);
+    return s;
+}
 static Snapshot scan(void) {
     Snapshot v = {0};
     CGDirectDisplayID ids[MAX_SCREENS];
@@ -49,25 +63,100 @@ static Snapshot scan(void) {
         s->vendor = CGDisplayVendorNumber(did);
         s->model = CGDisplayModelNumber(did);
         s->serial = CGDisplaySerialNumber(did);
-        s->mirror = CGDisplayIsInMirrorSet(did) || CGDisplayIsInHWMirrorSet(did);
+        // Vendor and product of the connected HISENSE. Never write an
+        // arbitrary 4K display, built-in panel, or unidentified HDMI adapter.
+        s->hisense = s->vendor == 0x20a3 && s->model == 47 && !CGDisplayIsBuiltin(did);
+        bool hardware = CGDisplayIsInHWMirrorSet(did);
+        s->mirror = CGDisplayIsInMirrorSet(did) || hardware;
         s->main = CGDisplayIsMain(did);
+        if (s->mirror) {
+            s->mirrorOf = CGDisplayMirrorsDisplay(did);
+            if (hardware && !s->mirrorOf && !s->main)
+                s->mirrorOf = CGDisplayPrimaryDisplay(did);
+            if (s->mirrorOf == did) s->mirrorOf = 0;
+        }
         s->active = CGDisplayIsActive(did);
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
         if (mode) {
-            s->w = CGDisplayModeGetWidth(mode);
-            s->h = CGDisplayModeGetHeight(mode);
-            s->pw = CGDisplayModeGetPixelWidth(mode);
-            s->ph = CGDisplayModeGetPixelHeight(mode);
-            s->hz = CGDisplayModeGetRefreshRate(mode);
+            *s = withMode(*s, mode);
             CGDisplayModeRelease(mode);
         }
     }
     return v;
 }
+// A borrowed entry must not outlive its array. Keep exactly one retained
+// reference to the pre-change mode until stop, switch, failure, or quit.
+static CGDisplayModeRef findMode(Screen host, ProfileID id) {
+    NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES};
+    CGDisplayModeRef best = NULL;
+    int high = 0;
+    for (int pass = 0; pass < 2 && !best; ++pass) {
+        CFArrayRef modes = CGDisplayCopyAllDisplayModes(host.id,
+            pass ? (__bridge CFDictionaryRef)options : NULL);
+        if (!modes) continue;
+        for (CFIndex i = 0; i < CFArrayGetCount(modes); ++i) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            if (!mode) continue;
+            int score = modeScore(withMode(host, mode), id, CGDisplayModeIsUsableForDesktopGUI(mode),
+                                  (CGDisplayModeGetIOFlags(mode) & kDisplayModeInterlacedFlag) != 0, host.hz);
+            if (score > high) {
+                if (best) CGDisplayModeRelease(best);
+                best = CGDisplayModeRetain(mode);
+                high = score;
+            }
+        }
+        CFRelease(modes);
+    }
+    return best;
+}
+static void discardMode(void *saved) {
+    CGDisplayModeRelease((CGDisplayModeRef)saved);
+}
+static const char *changeMode(Screen host, ProfileID id, ModeChange *change) {
+    if (retainedScreen || change->saved) return "仍有旧屏或切换任务，已取消";
+    Snapshot before = scan();
+    if (!canChangeMode(&before, host, id)) return "海信主屏已变化，未切换";
+    CGDisplayModeRef target = findMode(host, id);
+    if (!target) return "未找到匹配的 2 倍 HiDPI、60 Hz 主屏模式，已保留原桌面";
+    CGDisplayModeRef original = CGDisplayCopyDisplayMode(host.id);
+    Snapshot last = scan();
+    if (!original || !canChangeMode(&last, host, id) ||
+        !canChangeMode(&last, withMode(host, original), id) || retainedScreen) {
+        if (original) CGDisplayModeRelease(original);
+        CGDisplayModeRelease(target);
+        return "切换前主屏发生变化，已取消";
+    }
+    change->saved = original;
+    change->discard = discardMode;
+    change->target = withMode(host, target);
+    // App-lifetime only. No permanent display transaction or mirror changes.
+    CGError result = CGDisplaySetDisplayMode(host.id, target, NULL);
+    CGDisplayModeRelease(target);
+    return result == kCGErrorSuccess ? NULL : "macOS 拒绝切换主屏分辨率，已取消";
+}
+static const char *restoreMode(Screen host, const ModeChange *change, bool immediate) {
+    CGDisplayModeRef original = (CGDisplayModeRef)change->saved;
+    Snapshot latest = scan();
+    UndoAction action = undoAction(&latest, host, change, immediate);
+    const char *error = NULL;
+    if (action == UNDO_UNSAFE || retainedScreen) {
+        error = "屏幕或模式已变化，未覆盖当前设置，请检查主屏";
+    } else if (action == UNDO_APPLY) {
+        CGError result = CGDisplaySetDisplayMode(host.id, original, NULL);
+        Snapshot after = scan();
+        if (result != kCGErrorSuccess || undoAction(&after, host, change, false) != UNDO_ALREADY)
+            error = "未能确认恢复，请在系统设置中选回原分辨率";
+    }
+    CGDisplayModeRelease(original);
+    return error;
+}
 static void drop(void) { retainedScreen = nil; }
-static uint32_t create(void) {
+static uint32_t create(ProfileID profile, Screen host, const char **error) {
+    *error = "旧虚拟屏尚未释放";
     if (retainedScreen) return 0;
+    const Profile *p = &profiles[profile];
     @try {
+        *error = "当前系统缺少虚拟屏创建接口";
         Class descriptor = NSClassFromString(@"CGVirtualDisplayDescriptor");
         Class settings = NSClassFromString(@"CGVirtualDisplaySettings");
         Class mode = NSClassFromString(@"CGVirtualDisplayMode");
@@ -79,20 +168,24 @@ static uint32_t create(void) {
             ![mode instancesRespondToSelector:@selector(initWithWidth:height:refreshRate:)])
             return 0;
 
+        *error = "无法初始化虚拟屏分辨率参数";
         id<MDescriptor> d = [[descriptor alloc] init];
         id<MSettings> cfg = [[settings alloc] init];
-        id<MMode> option = [(id<MMode>)[mode alloc] initWithWidth:W height:H refreshRate:HZ];
+        id<MMode> option = [(id<MMode>)[mode alloc] initWithWidth:p->w height:p->h refreshRate:HZ];
         if (!d || !cfg || !option) return 0;
-        d.name = @"Mini32 HiDPI";
+        *error = "系统未接受虚拟屏参数";
+        d.name = [NSString stringWithFormat:@"Mini32 %@ HiDPI", label(p->name)];
         d.queue = dispatch_get_main_queue();
-        d.maxPixelsWide = PW;
-        d.maxPixelsHigh = PH;
-        d.sizeInMillimeters = CGSizeMake(480, 320);
-        d.vendorID = 0x4d32;
-        d.productID = 0x3201;
-        d.serialNum = 320001;
+        d.maxPixelsWide = SCALE * p->w;
+        d.maxPixelsHigh = SCALE * p->h;
+        d.sizeInMillimeters = CGSizeMake(p->w / 4.0, p->h / 4.0);
+        d.vendorID = MINI_VENDOR;
+        // Keep a separate, stable identity for coexistence and headless layouts.
+        unsigned suffix = p->number + (host.vendor ? 0x10 : 0);
+        d.productID = 0x3200 + suffix;
+        d.serialNum = 320000 + suffix;
         if ([descriptor instancesRespondToSelector:@selector(setSerialNumber:)])
-            d.serialNumber = 320001;
+            d.serialNumber = 320000 + suffix;
         // sRGB / D65
         d.whitePoint = CGPointMake(0.3127, 0.3290);
         d.redPrimary = CGPointMake(0.64, 0.33);
@@ -100,30 +193,69 @@ static uint32_t create(void) {
         d.bluePrimary = CGPointMake(0.15, 0.06);
         cfg.hiDPI = 1;
         cfg.modes = @[option];
-        if (!allowed(scan())) return 0;
+        *error = "创建前屏幕状态发生变化，未建屏";
+        Snapshot latest = scan();
+        if (!canSubmit(&latest, host, profile)) return 0;
+        *error = "无法创建虚拟屏（initWithDescriptor）";
         retainedScreen = [(id<MDisplay>)[display alloc] initWithDescriptor:d];
-        if (!retainedScreen || ![retainedScreen applySettings:cfg]) return 0;
-        return retainedScreen.displayID;
+        if (!retainedScreen) return 0;
+        *error = "系统拒绝应用显示模式（applySettings）";
+        if (![retainedScreen applySettings:cfg]) return 0;
+        *error = "未获得有效虚拟屏编号（displayID）";
+        uint32_t did = retainedScreen.displayID;
+        if (did) *error = NULL;
+        return did;
     } @catch (NSException *exception) {
         fprintf(stderr, "Mini32 private API: %s\n", exception.name.UTF8String);
         return 0;
     }
 }
-static bool save(bool on) {
+static NSString *const hotplugKey = @"HDMIHandoffEnabled";
+static bool saveHotplug(bool enabled) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setBool:enabled forKey:hotplugKey];
+    return [defaults boolForKey:hotplugKey] == enabled;
+}
+static bool save(bool on, ProfileID profile, Screen host, bool mirrored) {
     const char *p = flagPath.fileSystemRepresentation;
     if (!on) return unlink(p) == 0 || errno == ENOENT;
-    int fd = open(p, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    // An empty flag is a legacy Huawei opt-in. Never leave a partial flag.
+    char text[RESTORE_CAP];
+    if (!encodeRestore(text, profile, host, mirrored)) return false;
+    NSData *key = [NSData dataWithBytes:text length:strlen(text)];
+    return [key writeToFile:flagPath options:NSDataWritingAtomic error:NULL];
+}
+static bool loadProfile(ProfileID *profile, Screen *host, bool *mirrored) {
+    int fd = open(flagPath.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return false;
+    struct stat st;
+    char key[RESTORE_CAP];
+    bool valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+                 st.st_size < (off_t)sizeof key && read(fd, key, sizeof key) == st.st_size;
     close(fd);
-    return true;
+    if (!valid) return false;
+    return decodeRestore(key, (size_t)st.st_size, profile, host, mirrored);
 }
 static double seconds(void) { return NSProcessInfo.processInfo.systemUptime; }
-static NSString *label(const char *s) { return [NSString stringWithUTF8String:s]; }
 
-@interface Controller : NSObject <NSApplicationDelegate> {
+static LoginStatus loginStatus(void) {
+    switch (SMAppService.mainAppService.status) {
+        case SMAppServiceStatusNotRegistered: return LOGIN_OFF;
+        case SMAppServiceStatusEnabled: return LOGIN_ON;
+        case SMAppServiceStatusRequiresApproval: return LOGIN_PENDING;
+        case SMAppServiceStatusNotFound: return LOGIN_UNAVAILABLE;
+        default: return LOGIN_PENDING; // unknown status: direct the user to settings only
+    }
+}
+
+@interface Controller : NSObject <NSApplicationDelegate, NSMenuDelegate> {
     NSStatusItem *icon;
     NSMenu *menu;
-    NSMenuItem *statusLine, *reason, *topology, *rows[4], *start, *keep, *stop, *toggle;
+    NSMenuItem *statusLine, *reason, *topology, *rows[4], *choices[PROFILE_COUNT];
+    NSString *choiceTitles[PROFILE_COUNT];
+    NSMenuItem *keep, *stop, *toggle, *coexist, *copyFailure, *hotplug;
+    NSMenuItem *loginItem, *loginError, *loginSteps, *loginSettings, *revealApp;
+    LoginStatus shownLogin;
 }
 @end
 
@@ -135,63 +267,231 @@ static NSString *label(const char *s) { return [NSString stringWithUTF8String:s]
     [menu addItem:it];
     return it;
 }
+- (void)addDevice:(ProfileID)standard large:(ProfileID)large {
+    const ProfileID pair[] = {standard, large};
+    const Profile *base = &profiles[standard];
+    for (unsigned i = 0; i < 2; ++i) {
+        ProfileID profile = pair[i];
+        const Profile *p = &profiles[profile];
+        NSString *title = [NSString stringWithFormat:@"%@ %@   %u×%u  HiDPI  ·  %d Hz",
+                           label(base->name), i ? @"大字" : @"标准", p->w, p->h, HZ];
+        NSMenuItem *choice = [self item:title action:@selector(choose:)];
+        choice.tag = (NSInteger)profile;
+        NSString *tip = [NSString stringWithFormat:@"目标像素 %u×%u", SCALE*p->w, SCALE*p->h];
+        if (profile == large)
+            tip = [tip stringByAppendingFormat:@" · 同样铺满屏幕时，界面约放大 %.0f%%",
+                   100.0 * (base->w - p->w) / p->w];
+        choice.toolTip = tip;
+        choices[profile] = choice;
+        choiceTitles[profile] = title;
+    }
+}
+- (void)refreshLoginItem {
+    LoginStatus current = loginStatus();
+    if (current != shownLogin) loginError.hidden = YES;
+    shownLogin = current;
+    loginItem.state = current == LOGIN_ON ? NSControlStateValueOn :
+                      (current == LOGIN_PENDING ? NSControlStateValueMixed : NSControlStateValueOff);
+    if (current == LOGIN_PENDING)
+        loginItem.title = @"登录 Mac 后自动启动 · 待批准，打开设置…";
+    else if (current == LOGIN_UNAVAILABLE)
+        loginItem.title = @"系统未识别登录项 · 尝试启用自启动";
+    else
+        loginItem.title = @"登录 Mac 后自动启动 Mini32";
+    BOOL needHelp = current == LOGIN_UNAVAILABLE || !loginError.hidden;
+    loginSteps.hidden = loginSettings.hidden = revealApp.hidden = !needHelp;
+}
+- (void)showLoginSettings:(id)sender {
+    (void)sender;
+    [SMAppService openSystemSettingsLoginItems];
+}
+- (void)showApplication:(id)sender {
+    (void)sender;
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[NSBundle.mainBundle.bundleURL]];
+}
+- (void)menuNeedsUpdate:(NSMenu *)sender {
+    if (sender == menu) [self refreshLoginItem];
+}
+- (void)loginClicked:(id)sender {
+    LoginAction action = loginClick(shownLogin, loginStatus());
+    loginError.hidden = YES;
+    if (action == LOGIN_SETTINGS) {
+        [self showLoginSettings:sender];
+        return;
+    }
+    if (action == LOGIN_REFRESH) {
+        [self refreshLoginItem];
+        return;
+    }
+    // Only an explicit menu click can change macOS login registration.
+    NSError *error = nil;
+    BOOL enable = action == LOGIN_ENABLE;
+    BOOL ok = enable ? [SMAppService.mainAppService registerAndReturnError:&error] :
+                       [SMAppService.mainAppService unregisterAndReturnError:&error];
+    [self refreshLoginItem];
+    if (shownLogin != LOGIN_PENDING && shownLogin != (enable ? LOGIN_ON : LOGIN_OFF)) {
+        loginError.title = ok ? @"尚未确认登录项状态，请查看系统设置" :
+            [NSString stringWithFormat:@"登录项更改失败（%ld）· 请查看系统设置", (long)error.code];
+        loginError.toolTip = error.localizedDescription;
+        loginError.hidden = NO;
+        [self refreshLoginItem];
+    }
+}
+- (void)copyDiagnostic:(id)sender {
+    (void)sender;
+    if (!state.diagnostic[0]) return;
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString *report = [NSString stringWithFormat:@"Mini32 %@ · %@ · %@", version,
+                        NSProcessInfo.processInfo.operatingSystemVersionString, label(state.diagnostic)];
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    if (![board setString:report forType:NSPasteboardTypeString]) NSBeep();
+}
 - (void)render {
     Mini *m = &state;
-    bool timed = m->phase == COUNTDOWN || m->phase == CHECKING || m->phase == TRIAL;
-    NSString *counter = timed ? [NSString stringWithFormat:@" %.0f s", MAX(0.0, m->deadline - seconds())] : @"";
-    icon.button.title = timed ? [@"3∶2" stringByAppendingString:counter] :
-                       (m->phase == LIVE ? @"3∶2 ●" : @"3∶2");
-    statusLine.title = [NSString stringWithFormat:@"Mini32  ·  %@%@", label(phaseName(m->phase)), counter];
-    reason.title = label(m->note);
+    bool timed = m->phase == COUNTDOWN || m->phase == TRIAL || m->phase == MODE_TRIAL;
+    NSString *counter = timed ? [NSString stringWithFormat:@" %.0f秒", ceil(MAX(0.0, m->deadline - seconds()))] : @"";
+    NSString *name = m->phase == IDLE ? @"Mini32" :
+        (m->profile == PROFILE_SHENZHOU_900 ? @"神舟 大字" : label(profiles[m->profile].name));
+    NSString *device = name;
+    if (m->phase == TV_ONLY) name = @"海信";
+    NSString *layout = m->mirrored ? @"同屏" : (m->host.vendor ? @"扩展" : @"无头");
+    if (m->phase == IDLE)
+        icon.button.title = m->diagnostic[0] ? @"Mini32 · 已停止" : name;
+    else if (m->phase == LIVE)
+        icon.button.title = m->host.vendor ? [name stringByAppendingFormat:@" %@", layout] : name;
+    else
+        icon.button.title = [NSString stringWithFormat:@"%@ %@%@", name, label(phaseName(m->phase)), counter];
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    statusLine.title = [NSString stringWithFormat:@"%@  ·  %@%@  ·  v%@", name, label(phaseName(m->phase)), counter, version];
     Snapshot *v = &m->view;
+    hotplug.state = m->hotplug ? NSControlStateValueOn : NSControlStateValueOff;
+    coexist.enabled = canToggleCoexist(m);
+    coexist.state = m->host.vendor ? NSControlStateValueOn : NSControlStateValueOff;
+    reason.title = m->phase == TV_ONLY ?
+        [NSString stringWithFormat:@"电视使用自身分辨率 · 拔线后恢复%@", device] : label(m->note);
+    if (m->phase == TRIAL || m->phase == LIVE)
+        statusLine.title = [NSString stringWithFormat:@"%@ %@ · %@%@ · v%@", name, layout,
+                            label(phaseName(m->phase)), counter, version];
+    copyFailure.hidden = !m->diagnostic[0];
+    copyFailure.toolTip = m->diagnostic[0] ? label(m->diagnostic) : nil;
+    if (m->phase == STABILIZING && m->stableSamples) {
+        int elapsed = (int)(m->lastSample - m->stableSince);
+        reason.title = [NSString stringWithFormat:@"主屏模式一致 %d / %d 秒 · 可随时停止",
+                        elapsed, HOST_STABLE_SEC];
+    }
+    BOOL waitingForHDMI = m->phase == UNPLUG_WAIT || m->phase == REPLUG_WAIT;
+    if (waitingForHDMI && m->stableSamples) {
+        int elapsed = (int)(m->lastSample - m->stableSince);
+        reason.title = [NSString stringWithFormat:@"%@ · 已稳定 %d / %d 秒 · 可点停止",
+                        m->phase == UNPLUG_WAIT ? @"海信已离线" : @"海信已接回",
+                        elapsed, HOST_STABLE_SEC];
+    }
+    BOOL blocked = m->phase == IDLE && !canCreate(v, m->host) && !m->restore;
+    coexist.title = blocked && m->host.vendor ?
+        @"共存模式 · 请检查原主屏，换屏后需取消再勾选" :
+        @"共存模式 · 允许系统同屏或扩展";
+    if (blocked && !m->diagnostic[0] && !coexist.enabled)
+        reason.title = @"已禁用 · 请检查屏幕数量、活动状态和镜像";
+    for (unsigned i = 0; i < PROFILE_COUNT; ++i) {
+        choices[i].enabled = canSelect(m, (ProfileID)i);
+        choices[i].state = (m->owned || m->change.saved || m->phase == DIRECT) && m->profile == i ? NSControlStateValueOn : NSControlStateValueOff;
+        NSString *title = choiceTitles[i];
+        if (directOnly(m->host, (ProfileID)i)) {
+            if (exactSize(m->host, (ProfileID)i) && exactRate(m->host))
+                title = [title stringByAppendingString:@" · 直用主屏"];
+            else if (m->host.hisense)
+                title = [title stringByAppendingString:@" · 临时切换海信"];
+            else
+                title = [title stringByAppendingString:@" · 主屏不匹配"];
+        }
+        if (![choices[i].title isEqualToString:title]) choices[i].title = title;
+    }
     topology.title = v->ok ? [NSString stringWithFormat:@"在线 %u  ·  逻辑尺寸 / 像素 / 刷新率%@", v->n, v->n > 4 ? @"（前四块）" : @""] : @"读取显示列表失败";
     for (unsigned i=0; i<4; ++i) {
         rows[i].hidden = !v->ok || i >= v->n;
         if (v->ok && i < v->n) {
             char text[256];
             formatScreen(v->list[i], text, sizeof text);
-            rows[i].title = label(text);
+            rows[i].title = v->list[i].id == m->owned && m->owned ?
+                [@"Mini32  " stringByAppendingString:label(text)] : label(text);
         }
     }
-    start.enabled = m->phase == IDLE && allowed(*v);
-    start.title = m->phase == IDLE && !allowed(*v) ? @"暂不能创建 · 已有屏幕或状态不明" : @"创建并试用 45 秒";
-    keep.enabled = m->phase == TRIAL && m->problemSince < 0;
+    keep.hidden = m->phase != TRIAL && m->phase != MODE_TRIAL;
+    keep.enabled = !keep.hidden && m->problemSince < 0;
+    keep.title = m->phase == MODE_TRIAL ? @"保留主屏分辨率（本次）" :
+                 (m->mirrored ? @"保留同屏" : @"保留当前虚拟屏");
+    if (m->takeover) stop.title = @"停止本次 HDMI 接管";
+    else if (m->change.saved) stop.title = @"恢复原分辨率并停止";
+    else if (m->phase == TV_ONLY) stop.title = @"停止接管（保留海信当前分辨率）";
+    else if (m->phase == DIRECT) stop.title = @"退出直用（保留原主屏）";
+    else if (m->phase == STABILIZING || m->phase == SWITCHING) stop.title = @"停止切换并关闭恢复";
+    else stop.title = @"停止虚拟屏并关闭恢复";
     stop.enabled = m->phase != IDLE || m->restore;
-    toggle.state = m->restore ? NSControlStateValueOn : NSControlStateValueOff;
-    toggle.enabled = (m->phase == LIVE && m->problemSince < 0 && v->ok &&
-                      v->n == 1 && exactRate(v->list[0])) || (m->phase == IDLE && m->restore);
+    toggle.state = m->restore ? NSControlStateValueOn :
+                   (m->resumeRestore ? NSControlStateValueMixed : NSControlStateValueOff);
+    toggle.enabled = canToggleRestore(m);
 }
 - (void)event:(Event)e {
     act(&state, e, seconds());
     [self render];
 }
-- (void)start:(id)sender { (void)sender; [self event:START]; }
+- (void)choose:(NSMenuItem *)sender {
+    selectProfile(&state, (ProfileID)sender.tag, seconds());
+    [self render];
+}
 - (void)keep:(id)sender { (void)sender; [self event:KEEP]; }
 - (void)stop:(id)sender { (void)sender; [self event:STOP]; }
 - (void)toggle:(id)sender { (void)sender; [self event:TOGGLE]; }
+- (void)hotplugClicked:(id)sender { (void)sender; [self event:HOTPLUG]; }
+- (void)coexistClicked:(id)sender { (void)sender; [self event:COEXIST]; }
 - (void)quit:(id)sender { [NSApp terminate:sender]; }
 - (void)tick:(NSTimer *)timer { (void)timer; [self event:TICK]; }
-- (void)applicationDidFinishLaunching:(NSNotification *)note {
-    (void)note;
-    icon = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+// Keep menu construction independent of the status bar and the display backend.
+- (NSMenu *)buildMenu {
     menu = [[NSMenu alloc] init];
     menu.autoenablesItems = NO;
     statusLine = [self item:@"" action:NULL];
     reason = [self item:@"" action:NULL];
+    keep = [self item:@"保留当前虚拟屏" action:@selector(keep:)];
+    stop = [self item:@"停止虚拟屏并关闭恢复" action:@selector(stop:)];
+    copyFailure = [self item:@"复制上次失败诊断" action:@selector(copyDiagnostic:)];
+    [menu addItem:NSMenuItem.separatorItem];
+    coexist = [self item:@"共存模式 · 允许系统同屏或扩展" action:@selector(coexistClicked:)];
+    coexist.toolTip = @"神舟可临时调整海信分辨率，退出后还原。Mini32 不更换主屏或发起镜像。";
+    hotplug = [self item:@"HDMI 热插拔自动接管（三台设备）" action:@selector(hotplugClicked:)];
+    hotplug.toolTip = @"拔线时华为和 iPad 沿用当前虚拟屏，神舟按当前档位建屏。接回海信时释放虚拟屏，电视使用自身分辨率。可能短暂断连。";
+    [self item:@"单选 · 海信接入时神舟两档直用主屏" action:NULL];
+    // Each size is a direct action. No disabled parent can hide a valid choice.
+    [self addDevice:PROFILE_IPAD large:PROFILE_IPAD_900];
+    [self addDevice:PROFILE_HUAWEI large:PROFILE_HUAWEI_1064];
+    [self addDevice:PROFILE_SHENZHOU large:PROFILE_SHENZHOU_900];
+    [self item:@"切换可能断连。先准备本地接屏退路" action:NULL];
     [menu addItem:NSMenuItem.separatorItem];
     topology = [self item:@"" action:NULL];
     for (unsigned i=0; i<4; ++i) rows[i] = [self item:@"" action:NULL];
     [menu addItem:NSMenuItem.separatorItem];
-    [self item:@"目标 1920×1280 HiDPI · 3840×2560 px · 60 Hz" action:NULL];
-    [self item:@"可能短暂断连。先准备本地接屏退路" action:NULL];
-    start = [self item:@"创建并试用 45 秒" action:@selector(start:)];
-    keep = [self item:@"保留" action:@selector(keep:)];
-    stop = [self item:@"停止并关闭恢复" action:@selector(stop:)];
+    loginItem = [self item:@"" action:@selector(loginClicked:)];
+    loginError = [self item:@"" action:NULL];
+    loginError.hidden = YES;
+    loginSteps = [self item:@"手动添加 · 在「登录时打开」下点 ＋ 选择 Mini32.app" action:NULL];
+    revealApp = [self item:@"在访达中显示当前 Mini32.app" action:@selector(showApplication:)];
+    revealApp.toolTip = NSBundle.mainBundle.bundlePath;
+    loginSettings = [self item:@"打开系统登录项设置…" action:@selector(showLoginSettings:)];
+    toggle = [self item:@"启动 Mini32 时恢复上次保留的虚拟屏" action:@selector(toggle:)];
+    toggle.toolTip = @"启动后有 15 秒可取消。仅恢复已保留的虚拟屏，不会自动切换海信分辨率。";
     [menu addItem:NSMenuItem.separatorItem];
-    toggle = [self item:@"每次启动应用时恢复（不添加登录项）" action:@selector(toggle:)];
-    [self item:@"退出并释放本屏（保留偏好）" action:@selector(quit:)];
-    icon.menu = menu;
+    [self item:@"退出并还原本次显示（保留偏好）" action:@selector(quit:)];
+    return menu;
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    icon = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    [self buildMenu];
+    menu.delegate = self;
+    [self refreshLoginItem];
     [self event:OPEN];
+    icon.menu = menu;
     NSTimer *timer = [NSTimer timerWithTimeInterval:1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
@@ -205,12 +505,26 @@ int macEntry(int argc, char **argv) {
         if (argc == 2 && !strcmp(argv[1],"--inspect")) {
             Snapshot v = scan();
             if (!v.ok) { fputs("读取失败\n",stderr); return 1; }
-            printf("在线 %u | %s\n", v.n, allowed(v) ? "可试用" : "已拦截");
+            Mini probe = {.phase=IDLE, .view=v};
+            printf("在线 %u | %s\n", v.n, allowed(v) ? "可试用无头模式" :
+                   (canToggleCoexist(&probe) ? "无头模式已拦截，可手动勾选共存模式" : "已拦截"));
             for (unsigned i=0; i<v.n; ++i) {
                 char line[256];
                 Screen s = v.list[i];
                 formatScreen(s, line, sizeof line);
                 printf("%s  vendor=%08x model=%08x\n", line, s.vendor, s.model);
+                if (s.hisense && canCreate(&v, s)) {
+                    ProfileID ids[] = {PROFILE_SHENZHOU, PROFILE_SHENZHOU_900};
+                    for (unsigned j=0; j<2; ++j) {
+                        CGDisplayModeRef mode = findMode(s, ids[j]);
+                        if (!mode) printf("海信 · %s · 未找到匹配的 2 倍 HiDPI、60 Hz 模式\n", profiles[ids[j]].name);
+                        else {
+                            formatScreen(withMode(s, mode), line, sizeof line);
+                            printf("海信 · %s · 候选模式 %s\n", profiles[ids[j]].name, line);
+                            CGDisplayModeRelease(mode);
+                        }
+                    }
+                }
             }
             return 0;
         }
@@ -226,9 +540,10 @@ int macEntry(int argc, char **argv) {
             return 1;
         }
         flagPath = [dir stringByAppendingPathComponent:@"restore-v1"];
-        if (safe && !save(false)) return 1;
-        state.io = (Backend){scan,create,drop,save};
-        state.restore = !safe && [NSFileManager.defaultManager fileExistsAtPath:flagPath];
+        if (safe && !save(false, PROFILE_HUAWEI, (Screen){0}, false)) return 1;
+        state.io = (Backend){scan,create,drop,save,changeMode,restoreMode,saveHotplug};
+        state.hotplug = !safe && [NSUserDefaults.standardUserDefaults boolForKey:hotplugKey];
+        state.restore = !safe && loadProfile(&state.profile, &state.host, &state.mirrored);
         NSApplication *app = NSApplication.sharedApplication;
         __attribute__((objc_precise_lifetime)) Controller *delegate = [Controller new];
         app.delegate = delegate;

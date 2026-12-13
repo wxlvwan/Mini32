@@ -2,12 +2,26 @@
 
 ## 采用的路线
 
+登录项使用 Apple [SMAppService.mainAppService](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp?language=objc)。用户点击菜单时才[注册](https://developer.apple.com/documentation/servicemanagement/smappservice/3945413-registerandreturnerror?language=objc)或[注销](https://developer.apple.com/documentation/servicemanagement/smappservice/unregister%28%29?language=objc)主应用。仅在用户登录后生效，不另装后台进程。是否获准由系统决定。
+
 [Apple Quartz Display Services](https://developer.apple.com/documentation/coregraphics/quartz-display-services) 提供显示列表、模式与配置操作。[显示模式接口](https://developer.apple.com/documentation/coregraphics/cgdisplaymode?language=objc) 能分别读取逻辑尺寸和像素尺寸。[ScreenCaptureKit](https://developer.apple.com/documentation/ScreenCaptureKit?language=objc) 的重点是采集。本次查阅未找到公开、适用于在宿主 Mac 当前桌面新增独立屏幕的等效创建接口。没有把虚拟机来宾显示或视频采集当作宿主显示创建。
 
 - 只读路径使用 CGGetOnlineDisplayList、CGDisplayCopyDisplayMode 及相关公开查询。读出的是系统报告值，不能推导 RustDesk 客户端帧率、清晰度、色彩或码率。
-- 创建路径只在 src/mac.m。通过 NSClassFromString 查找 CGVirtualDisplayDescriptor、CGVirtualDisplayMode、CGVirtualDisplaySettings 和 CGVirtualDisplay。逻辑模式为 1920×1280，HiDPI 为 1，最大像素为 3840×2560。用固定非零厂商、产品和序列值，强引用持有一个对象，释放时清空引用。标识是本原型自定的，不保证与所有第三方设备唯一。
+- 创建路径只在 src/mac.m。通过 NSClassFromString 查找 CGVirtualDisplayDescriptor、CGVirtualDisplayMode、CGVirtualDisplaySettings 和 CGVirtualDisplay。每次只提交 src/mini.c 中选定的一档逻辑模式，HiDPI 为 1，最大像素宽、高均为逻辑值的两倍。每档使用固定的产品和序列值。无头华为沿用 0.1.0 的标识。0.4.1 起，共存模式的产品和序列值各加 16，避免与无头档共用同一个标识。系统是否会保留或重排桌面仍需现场核实。强引用只持有一个对象，切换时先清空引用并确认旧屏离线。标识是本原型自定的，不保证与所有第三方设备唯一。
+- 0.11.0 将同一热插拔偏好扩展至华为和 iPad 的两档。拔线时仅跟踪本进程已持有的虚拟显示对象，由在线编号、主屏、活动状态、镜像状态、逻辑尺寸、像素和刷新率共同核验。当前对象不重建，原确认期限不延长。接回海信时释放本进程持有的对象，等待系统恢复电视自身模式。华为和 iPad 的虚拟分辨率只适用于虚拟屏，绝不作为物理模式提交。已确认档位只在当前会话内用于下一次拔线。
+- 0.10.0 用应用偏好 `HDMIHandoffEnabled` 保存神舟接管开关。依据系统在线列表推断离线和接回，无法直接判断电缆是否拔下。仅对已知海信型号开放直用接管。先前见过该屏时核对厂商、型号和序列值，允许屏幕编号变化。无头起步时只能识别型号。标识相同的设备可能无法区分。等待期间至少三次有效采样跨越 3 秒，超过 1.8 秒未采样则重新计时。等待总时限 10 秒，动作前再读一次。自动接管不提交物理模式，断开时释放旧模式引用。接管开关不发起登录项注册。
+- 0.9.0 增加手动切换海信自身分辨率的分支。仅对外接屏厂商号 0x20A3、产品号 47 开放，来自本机 HISENSE 的 EDID。厂商号和产品号标识型号，不能唯一识别一台设备，因此每次提交与恢复前还核对本次会话中的屏幕编号、厂商、型号、序列值，以及是否独自在线、处于活动状态且未镜像。
+- [CGDisplayCopyAllDisplayModes](https://developer.apple.com/documentation/coregraphics/cgdisplaycopyalldisplaymodes(_:_:)) 的返回值用于筛选，默认列表没有符合条件的模式时才再查包含重复低分辨率项的列表。每项核对逻辑尺寸、两倍像素、刷新率、桌面可用标志和隔行标志。通过 [CGDisplaySetDisplayMode](https://developer.apple.com/documentation/coregraphics/cgdisplaysetdisplaymode(_:_:_:)) 设置进程生命周期内的临时模式。没有永久写入显示配置，也不调用重排主屏或镜像的接口。主动恢复使用本次切换前保留的模式对象。停止或离开该档位后释放引用，不跨进程保存。
+- 0.8.0 在共存换档或从待机选择神舟时，核对原主屏的标识、活动状态、镜像、逻辑尺寸、像素尺寸和刷新率。至少三次有效采样跨越 3 秒，间隔超过 1.8 秒重新计时。与原刷新率允许相差 0.02 Hz，4K 上神舟另要求 60 ± 0.1 Hz。满足目标时直接使用原主屏，没有创建、修改或释放该屏的操作。上述时间与容差均为本项目的保护措施，无法判定实际 HDMI 信号或电视面板是否闪烁。
+- 0.7.0 在主菜单按设备排列六个操作，保留原有档位的标识。iPad 大字档使用后缀 5 和恢复键 `ipad-900`，华为大字档使用后缀 6 和 `huawei-1064`。在保持标准档比例且双倍像素宽高都是 8 的倍数的前提下，选用接近 1.2 倍的尺寸。这个选值便于对照，不代表系统或远程软件规定了像素对齐要求。
+- 0.6.1 将神舟两个尺寸改为主菜单上的独立操作，移除 0.6.0 的子菜单。标准档沿用标识后缀 3 和恢复键 `shenzhou`，大字档使用后缀 4 和 `shenzhou-900`。共存时两者均按原规则加 16。两档单独核验，互斥使用。macOS 可能为新标识选择不同的显示方式，应用不会强制镜像。
 - 以上四个类为未公开接口。类名、方法签名、权限与对象生命周期可能随系统更新变化。部分方法有预检查，常规 Objective-C 异常会转为失败。二进制接口变化、系统崩溃和进程挂起无法靠异常处理兜底。没有在 macOS 27.2.1 SDK 或设备上确认。无 App Store 兼容性或稳定性承诺。
-- macOS 无头时可能有系统占位屏。仅允许零块在线屏，或唯一非镜像、非零 ID、vendor 0x756e6b6e、model 0x76697274、serial 0 的疑似占位屏。这是启发式判断。不同系统可能拒绝正常无头环境，也可能遇到伪装为相同标识的设备。实体屏模拟器、采集器和其他虚拟屏通常都会阻止创建。不要靠放宽检测强行绕过。
+- macOS 无头时可能有系统占位屏。默认无头模式仅允许零块在线屏，或唯一非镜像、非零 ID、vendor 0x756e6b6e、model 0x76697274、serial 0 的疑似占位屏。这是启发式判断。不同系统可能拒绝正常无头环境，也可能遇到伪装为相同标识的设备。实体屏模拟器、采集器和其他虚拟屏通常都会阻止创建。不要靠放宽检测强行绕过。
+- 勾选共存后，允许一个原有主屏。检查其活动状态、非镜像、非零 ID、非零厂商、非 Mini32 厂商，并排除 unkn 厂商及 virt 型号。该规则不能鉴别所有第三方虚拟屏，也不能保证所有 HDMI 模拟器均可识别。仅开启恢复时，本地记录厂商、型号和序列值，不持久化系统显示编号。启动时校验标识，当前会话再固定系统编号。
+- 系统同屏通过 [CGDisplayMirrorsDisplay](https://developer.apple.com/documentation/coregraphics/cgdisplaymirrorsdisplay(_:)) 和 [CGDisplayPrimaryDisplay](https://developer.apple.com/documentation/coregraphics/cgdisplayprimarydisplay(_:)) 只读识别。[CGDisplayIsActive](https://developer.apple.com/documentation/coregraphics/cgdisplayisactive(_:)) 说明硬件镜像中仅主屏活动。要求恰好两块在线屏、两者都是镜像成员、原屏标识不变且虚拟屏是活动主屏。若来源编号未返回，原屏必须是非活动成员。不会请求系统开启或解除镜像，也不设置主屏。0.9.0 只在不存在镜像时才允许手动切换海信桌面模式。具体显示方式见 [Apple 使用手册](https://support.apple.com/zh-cn/guide/mac-help/mchlb5f905a1/mac)。
+- 0.5.0 的恢复记录使用 `mi:` 表示已确认的同屏，`co:` 仍专用于扩展。两种格式均不保存系统屏幕编号。自动核验的显示方式若与记录不符，释放虚拟屏并清除恢复状态。
+- 手动共存试屏的前 3 秒内，仅在屏幕编号仍属于预期主屏与新屏时，允许等待主屏短暂消失、标识全空、未激活、主屏标记或镜像状态恢复。此时无法保留、切换或开启恢复。不会接纳新编号或改写主屏信息。与默认无头检查、登录恢复或保留后检查互相独立。
+- 诊断在清理前从当前快照生成，只存内存。手动点复制才将文本、Mini32 版本和系统版本写入剪贴板。不会主动发送或读取剪贴板。
 - 系统没有给此实现提供原子化的检查和创建。程序在创建前复查，之后约每秒轮询，不能排除热插拔时短暂出现两屏或系统自行选择主屏。占位屏若未退场，核验不通过则释放本屏。检测到冲突时从不移除别人的显示对象。
 - 单实例锁限定同一用户、同一主目录。没有跨用户守护进程。快速用户切换、睡眠、App Nap 和窗口服务器重启均可能影响时序，不能保证连续可用。
 

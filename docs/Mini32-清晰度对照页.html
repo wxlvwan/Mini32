@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Mini32 · 远程清晰度对照页</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172434;background:#edf2f5;font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}main{max-width:1010px;margin:auto;padding:25px 26px}
+header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding:0 0 12px;border-bottom:1px solid #b7c4cd}b.brand{font-size:17px;letter-spacing:.5px;color:#11625a}header span,footer{font-size:13px;color:#44586b}h1{font-size:26px;line-height:1.3;margin:16px 0 5px}p{margin:0;color:#425569}section{margin-top:16px;background:white;border:1px solid #cdd8de;border-radius:12px;overflow:hidden}
+h2{font-size:16px;margin:0}h2 span{margin-right:10px;color:#057568;font:600 14px ui-monospace,monospace}.row{padding:12px 18px}.row p{font-size:13px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{text-align:left;padding:0 18px;border:1px solid #dae2e7;border-left:0;height:34px;font-weight:400}th{font-size:12px;color:#435669;background:#f1f6f8;height:30px}
+td:last-child,th:last-child{border-right:0}tbody tr:last-child td{border-bottom:0}.sizes td:first-child{font:12px ui-monospace,monospace;color:#576e7c;width:80px}
+.blue{color:#0646df}.red{color:#ce1535}.green{color:#007851}.clip{overflow-x:auto}.scroll{max-height:210px;overflow:auto;scrollbar-gutter:stable;font-size:13px;scroll-behavior:auto} .scroll thead th{position:sticky;top:0;box-shadow:0 1px #c8d6db}.scroll td:nth-child(n+3),.scroll th:nth-child(n+3){text-align:right}
+button{border:0;border-radius:7px;padding:8px 15px;background:#006b60;color:#fff;cursor:pointer;font:600 14px -apple-system,sans-serif}button:hover{background:#005249}button:focus-visible{outline:3px solid #e5ae37}button:disabled{background:#5c717b;cursor:default}
+footer{padding:14px 1px}small{display:block;font-size:13px;color:#566574;margin-top:2px}
+@media(max-width:780px){main{padding:15px}td,th{padding:0 10px}.row{padding:10px}.sizes td:first-child{width:56px}}
+</style></head>
+<body><main>
+<header><b class="brand">Mini32　清晰度对照页</b><span>神舟电脑　/　RustDesk　/　第一轮</span></header>
+<h1>先看小字，再看滚动</h1>
+<p>在远程 Mac 上打开此页。先看「优先响应速度」，再切到「平衡」重复一次。两次都保持同一窗口大小和缩放比例。</p>
+<section><div class="row"><h2><span>01</span>静止画面</h2><p>读到哪一行仍不费力？留意 6 和 8、红蓝字边缘及小数点。</p></div>
+<div class="clip"><table class="sizes"><thead><tr><th>字号</th><th>中文笔画</th><th>相近数字</th><th>红字</th><th>蓝字</th></tr></thead><tbody><tr style="font-size:16px"><td>16 px</td><td>工程验收　管线敷设　竣工结算</td><td>0689　8,068.96</td><td class="red">复核 36.86</td><td class="blue">明细 89.63</td></tr><tr style="font-size:14px"><td>14 px</td><td>工程验收　管线敷设　竣工结算</td><td>0689　8,068.96</td><td class="red">复核 36.86</td><td class="blue">明细 89.63</td></tr><tr style="font-size:12px"><td>12 px</td><td>工程验收　管线敷设　竣工结算</td><td>0689　8,068.96</td><td class="red">复核 36.86</td><td class="blue">明细 89.63</td></tr><tr style="font-size:11px"><td>11 px</td><td>工程验收　管线敷设　竣工结算</td><td>0689　8,068.96</td><td class="red">复核 36.86</td><td class="blue">明细 89.63</td></tr><tr style="font-size:10px"><td>10 px</td><td>工程验收　管线敷设　竣工结算</td><td>0689　8,068.96</td><td class="red">复核 36.86</td><td class="blue">明细 89.63</td></tr></tbody></table></div></section>
+<section><div class="row"><div><h2><span>02</span>滚动与停顿</h2><small>两次各点一次，比较滚动时是否卡顿、停下后数字多久恢复清楚。</small></div><button type="button" id="run">滚动 3 秒</button></div>
+<div class="scroll" id="sheet" tabindex="0" aria-label="滚动测试表"><table><thead><tr><th>编号</th><th>项目名称</th><th>工程量（米）</th><th>预算（元）</th><th>结算（元）</th><th>差额（元）</th></tr></thead><tbody><tr><td>G-001</td><td>管道清通</td><td>497.81</td><td>67,702.16</td><td>67,415.53</td><td class="green">-286.63</td></tr><tr><td>G-002</td><td>机房布线</td><td>895.62</td><td>121,804.32</td><td>121,711.06</td><td class="green">-93.26</td></tr><tr><td>G-003</td><td>入户改造</td><td>473.43</td><td>64,386.48</td><td>64,486.59</td><td class="red">+100.11</td></tr><tr><td>G-004</td><td>线缆整理</td><td>871.24</td><td>118,488.64</td><td>118,782.12</td><td class="red">+293.48</td></tr><tr><td>G-005</td><td>光缆敷设</td><td>449.05</td><td>61,070.80</td><td>60,597.65</td><td class="green">-473.15</td></tr><tr><td>G-006</td><td>管道清通</td><td>846.86</td><td>115,172.96</td><td>114,893.18</td><td class="green">-279.78</td></tr><tr><td>G-007</td><td>机房布线</td><td>424.67</td><td>57,755.12</td><td>57,668.71</td><td class="green">-86.41</td></tr><tr><td>G-008</td><td>入户改造</td><td>822.48</td><td>111,857.28</td><td>111,964.24</td><td class="red">+106.96</td></tr><tr><td>G-009</td><td>线缆整理</td><td>400.29</td><td>54,439.44</td><td>54,739.77</td><td class="red">+300.33</td></tr><tr><td>G-010</td><td>光缆敷设</td><td>798.10</td><td>108,541.60</td><td>108,075.30</td><td class="green">-466.30</td></tr><tr><td>G-011</td><td>管道清通</td><td>375.91</td><td>51,123.76</td><td>50,850.83</td><td class="green">-272.93</td></tr><tr><td>G-012</td><td>机房布线</td><td>773.72</td><td>105,225.92</td><td>105,146.36</td><td class="green">-79.56</td></tr><tr><td>G-013</td><td>入户改造</td><td>351.53</td><td>47,808.08</td><td>47,921.89</td><td class="red">+113.81</td></tr><tr><td>G-014</td><td>线缆整理</td><td>749.34</td><td>101,910.24</td><td>102,217.42</td><td class="red">+307.18</td></tr><tr><td>G-015</td><td>光缆敷设</td><td>327.15</td><td>44,492.40</td><td>44,032.95</td><td class="green">-459.45</td></tr><tr><td>G-016</td><td>管道清通</td><td>724.96</td><td>98,594.56</td><td>98,328.48</td><td class="green">-266.08</td></tr><tr><td>G-017</td><td>机房布线</td><td>302.77</td><td>41,176.72</td><td>41,104.01</td><td class="green">-72.71</td></tr><tr><td>G-018</td><td>入户改造</td><td>700.58</td><td>95,278.88</td><td>95,399.54</td><td class="red">+120.66</td></tr><tr><td>G-019</td><td>线缆整理</td><td>278.39</td><td>37,861.04</td><td>38,175.07</td><td class="red">+314.03</td></tr><tr><td>G-020</td><td>光缆敷设</td><td>676.20</td><td>91,963.20</td><td>91,510.60</td><td class="green">-452.60</td></tr><tr><td>G-021</td><td>管道清通</td><td>254.01</td><td>34,545.36</td><td>34,286.13</td><td class="green">-259.23</td></tr><tr><td>G-022</td><td>机房布线</td><td>651.82</td><td>88,647.52</td><td>88,581.66</td><td class="green">-65.86</td></tr><tr><td>G-023</td><td>入户改造</td><td>229.63</td><td>31,229.68</td><td>31,357.19</td><td class="red">+127.51</td></tr><tr><td>G-024</td><td>线缆整理</td><td>627.44</td><td>85,331.84</td><td>85,652.72</td><td class="red">+320.88</td></tr><tr><td>G-025</td><td>光缆敷设</td><td>205.25</td><td>27,914.00</td><td>27,468.25</td><td class="green">-445.75</td></tr><tr><td>G-026</td><td>管道清通</td><td>603.06</td><td>82,016.16</td><td>81,763.78</td><td class="green">-252.38</td></tr><tr><td>G-027</td><td>机房布线</td><td>180.87</td><td>24,598.32</td><td>24,539.31</td><td class="green">-59.01</td></tr><tr><td>G-028</td><td>入户改造</td><td>578.68</td><td>78,700.48</td><td>78,834.84</td><td class="red">+134.36</td></tr><tr><td>G-029</td><td>线缆整理</td><td>156.49</td><td>21,282.64</td><td>21,610.37</td><td class="red">+327.73</td></tr><tr><td>G-030</td><td>光缆敷设</td><td>554.30</td><td>75,384.80</td><td>74,945.90</td><td class="green">-438.90</td></tr><tr><td>G-031</td><td>管道清通</td><td>132.11</td><td>17,966.96</td><td>17,721.43</td><td class="green">-245.53</td></tr><tr><td>G-032</td><td>机房布线</td><td>529.92</td><td>72,069.12</td><td>72,016.96</td><td class="green">-52.16</td></tr><tr><td>G-033</td><td>入户改造</td><td>107.73</td><td>14,651.28</td><td>14,792.49</td><td class="red">+141.21</td></tr><tr><td>G-034</td><td>线缆整理</td><td>505.54</td><td>68,753.44</td><td>69,088.02</td><td class="red">+334.58</td></tr></tbody></table></div></section>
+<footer><span>记录两项　最小易读字号 ____ px　·　滚动是否流畅 ____</span><span>模拟数据　/　仅供目测　/　离线使用</span></footer>
+</main><script>
+const start=document.getElementById('run'), sheet=document.getElementById('sheet');
+start.addEventListener('click',function(){
+  if(start.disabled) return;
+  const limit=Math.min(680,Math.max(0,sheet.scrollHeight-sheet.clientHeight));
+  start.disabled=true;
+  start.textContent='滚动中…';
+  sheet.scrollTop=0;
+  let first;
+  function tick(t){
+    if(first===undefined) first=t;
+    const k=Math.min(1,(t-first)/3000);
+    sheet.scrollTop=Math.round(limit*(1-Math.abs(2*k-1)));
+    if(k<1) requestAnimationFrame(tick);
+    else {start.disabled=false;start.textContent='滚动 3 秒';}
+  }
+  requestAnimationFrame(tick);
+});
+</script></body></html>
