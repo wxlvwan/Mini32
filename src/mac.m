@@ -156,6 +156,109 @@ static const char *restoreMode(Screen host, const ModeChange *change, bool immed
     return error;
 }
 static void drop(void) { retainedScreen = nil; }
+static bool sameLayoutHost(Screen a, Screen b) {
+    return a.id && b.id && a.id == b.id && a.vendor == b.vendor &&
+           a.model == b.model && a.serial == b.serial && a.hisense && b.hisense;
+}
+static bool layoutPair(Snapshot v, Screen host, uint32_t owned, Screen *outHost, Screen *outOwn) {
+    if (!v.ok || v.n != 2 || !owned || !host.id) return false;
+    Screen foundHost = {0}, foundOwn = {0};
+    for (unsigned i = 0; i < v.n; ++i) {
+        Screen s = v.list[i];
+        if (s.id == owned && !foundOwn.id) foundOwn = s;
+        else if (sameLayoutHost(s, host) && !foundHost.id) foundHost = s;
+        else return false;
+    }
+    if (!foundHost.id || !foundOwn.id || foundOwn.hisense) return false;
+    *outHost = foundHost;
+    *outOwn = foundOwn;
+    return true;
+}
+static bool isReverseMirror(Screen tv, Screen own) {
+    return own.mirror && (own.mirrorOf == tv.id || (!own.mirrorOf && !own.active && tv.mirror));
+}
+// App-lifetime only. Restricted to this process's virtual display and the
+// session-verified Hisense. Never writes permanent display preferences.
+static const char *setLayout(Screen host, uint32_t owned, bool mirror, bool virtualMain) {
+    if (!retainedScreen || retainedScreen.displayID != owned)
+        return "虚拟屏已丢失，未改布局";
+    Snapshot v = scan();
+    Screen tv = {0}, own = {0};
+    if (!layoutPair(v, host, owned, &tv, &own))
+        return "屏幕数量或身份不符，未改布局";
+    CGDisplayConfigRef cfg = NULL;
+    if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess)
+        return "无法开始显示配置";
+    CGError err = kCGErrorSuccess;
+    bool reverseMirror = own.mirrorOf != 0 || isReverseMirror(tv, own);
+    if (mirror) {
+        // Virtual display is always the mirror source (main desktop for RustDesk).
+        if (reverseMirror)
+            err = CGConfigureDisplayMirrorOfDisplay(cfg, owned, kCGNullDirectDisplay);
+        if (err == kCGErrorSuccess)
+            err = CGConfigureDisplayMirrorOfDisplay(cfg, tv.id, owned);
+    } else {
+        if (tv.mirror && (tv.mirrorOf || !reverseMirror))
+            err = CGConfigureDisplayMirrorOfDisplay(cfg, tv.id, kCGNullDirectDisplay);
+        if (err == kCGErrorSuccess && reverseMirror)
+            err = CGConfigureDisplayMirrorOfDisplay(cfg, owned, kCGNullDirectDisplay);
+        if (err == kCGErrorSuccess) {
+            uint32_t mainID = virtualMain ? owned : tv.id;
+            uint32_t sideID = virtualMain ? tv.id : owned;
+            size_t hostW = (!tv.mirror && tv.w) ? tv.w : host.w;
+            size_t mainW = virtualMain ? own.w : hostW;
+            int32_t x = mainW > 0 && mainW <= INT32_MAX ? (int32_t)mainW : 1920;
+            err = CGConfigureDisplayOrigin(cfg, mainID, 0, 0);
+            if (err == kCGErrorSuccess)
+                err = CGConfigureDisplayOrigin(cfg, sideID, x, 0);
+        }
+    }
+    if (err != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(cfg);
+        return "macOS 拒绝布局配置";
+    }
+    if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForAppOnly) != kCGErrorSuccess)
+        return "macOS 未能应用同屏或扩展布局";
+    return NULL;
+}
+static const char *undoLayout(Screen host, uint32_t owned) {
+    if (!owned) return NULL;
+    Snapshot v = scan();
+    Screen tv = {0}, own = {0};
+    if (!layoutPair(v, host, owned, &tv, &own)) return NULL;
+    bool reverseMirror = isReverseMirror(tv, own);
+    bool mirroring = (tv.mirror && (tv.mirrorOf == owned || (!tv.mirrorOf && !tv.active && own.mirror))) ||
+                     reverseMirror;
+    // Shenzhou companion extend leaves the virtual as main; restore Hisense to
+    // (0,0) before drop or the next tablet profile often comes up mirrored.
+    bool virtualMainExtend = !mirroring && own.main && own.active && !own.mirror && !own.mirrorOf &&
+                             tv.active && !tv.main && !tv.mirror && !tv.mirrorOf;
+    if (!mirroring && !virtualMainExtend) return NULL;
+    CGDisplayConfigRef cfg = NULL;
+    if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess)
+        return "无法开始还原显示布局";
+    CGError err = kCGErrorSuccess;
+    if (mirroring) {
+        if (tv.mirror && (tv.mirrorOf == owned || (!tv.mirrorOf && !tv.active)))
+            err = CGConfigureDisplayMirrorOfDisplay(cfg, tv.id, kCGNullDirectDisplay);
+        if (err == kCGErrorSuccess && (own.mirrorOf || reverseMirror))
+            err = CGConfigureDisplayMirrorOfDisplay(cfg, owned, kCGNullDirectDisplay);
+    }
+    if (err == kCGErrorSuccess) {
+        size_t hostW = (!tv.mirror && tv.w) ? tv.w : host.w;
+        int32_t sideX = hostW > 0 && hostW <= INT32_MAX ? (int32_t)hostW : 1920;
+        err = CGConfigureDisplayOrigin(cfg, tv.id, 0, 0);
+        if (err == kCGErrorSuccess)
+            err = CGConfigureDisplayOrigin(cfg, owned, sideX, 0);
+    }
+    if (err != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(cfg);
+        return mirroring ? "macOS 拒绝解除镜像" : "macOS 拒绝还原海信为主屏";
+    }
+    if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForAppOnly) != kCGErrorSuccess)
+        return mirroring ? "未能解除海信镜像" : "未能还原海信为主屏";
+    return NULL;
+}
 static uint32_t create(ProfileID profile, Screen host, const char **error) {
     *error = "旧虚拟屏尚未释放";
     if (retainedScreen) return 0;
@@ -322,7 +425,7 @@ static int stopInDirectory(NSString *dir, const char *expectedExecSuffix, int (*
         return 1;
     }
     close(fd);
-    fputs("已通知运行中的 Mini32 停止虚拟屏并还原主屏分辨率\n", stdout);
+    fputs("已通知运行中的 Mini32 停止虚拟屏并还原本次显示设置\n", stdout);
     return 0;
 }
 
@@ -342,6 +445,7 @@ static LoginStatus loginStatus(void) {
     NSMenuItem *statusLine, *reason, *topology, *rows[4], *choices[PROFILE_COUNT];
     NSString *choiceTitles[PROFILE_COUNT];
     NSMenuItem *keep, *stop, *toggle, *coexist, *copyFailure, *hotplug;
+    NSMenuItem *layoutMirror, *layoutExtend;
     NSMenuItem *loginItem, *loginError, *loginSteps, *loginSettings, *revealApp;
     LoginStatus shownLogin;
     id<NSObject> activity;
@@ -478,6 +582,10 @@ static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummar
     hotplug.state = m->hotplug ? NSControlStateValueOn : NSControlStateValueOff;
     coexist.enabled = canToggleCoexist(m);
     coexist.state = m->host.vendor ? NSControlStateValueOn : NSControlStateValueOff;
+    BOOL layoutOK = canChooseLayout(m);
+    layoutMirror.enabled = layoutExtend.enabled = layoutOK;
+    layoutMirror.state = m->wantMirror ? NSControlStateValueOn : NSControlStateValueOff;
+    layoutExtend.state = m->wantMirror ? NSControlStateValueOff : NSControlStateValueOn;
     reason.title = m->phase == TV_ONLY ?
         [NSString stringWithFormat:@"电视使用自身分辨率 · 拔线后恢复%@", device] : label(m->note);
     if (m->phase == TRIAL || m->phase == LIVE)
@@ -500,14 +608,21 @@ static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummar
     BOOL blocked = m->phase == IDLE && !canCreate(v, m->host) && !m->restore;
     coexist.title = blocked && m->host.vendor ?
         @"共存模式 · 请检查原主屏，换屏后需取消再勾选" :
-        @"共存模式 · 允许系统同屏或扩展";
+        @"共存模式 · 海信在线时可选档";
     if (blocked && !m->diagnostic[0] && !coexist.enabled)
         reason.title = @"已禁用 · 请检查屏幕数量、活动状态和镜像";
     for (unsigned i = 0; i < PROFILE_COUNT; ++i) {
         choices[i].enabled = canSelect(m, (ProfileID)i);
         choices[i].state = (m->owned || m->change.saved || m->phase == DIRECT) && m->profile == i ? NSControlStateValueOn : NSControlStateValueOff;
         NSString *title = choiceTitles[i];
-        if (directOnly(m->host, (ProfileID)i)) {
+        if (m->host.hisense && m->io.setLayout) {
+            if (m->wantMirror)
+                title = [title stringByAppendingString:@" · 同屏镜像源"];
+            else if (i == PROFILE_SHENZHOU || i == PROFILE_SHENZHOU_900)
+                title = [title stringByAppendingString:@" · 虚拟主屏"];
+            else
+                title = [title stringByAppendingString:@" · 海信为主"];
+        } else if (directOnly(m->host, (ProfileID)i)) {
             if (exactSize(m->host, (ProfileID)i) && exactRate(m->host))
                 title = [title stringByAppendingString:@" · 直用主屏"];
             else if (m->host.hisense)
@@ -563,6 +678,16 @@ static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummar
 - (void)toggle:(id)sender { (void)sender; [self event:TOGGLE]; }
 - (void)hotplugClicked:(id)sender { (void)sender; [self event:HOTPLUG]; }
 - (void)coexistClicked:(id)sender { (void)sender; [self event:COEXIST]; }
+- (void)layoutMirrorClicked:(id)sender {
+    (void)sender;
+    chooseLayout(&state, true, seconds());
+    [self render];
+}
+- (void)layoutExtendClicked:(id)sender {
+    (void)sender;
+    chooseLayout(&state, false, seconds());
+    [self render];
+}
 - (void)quit:(id)sender { [NSApp terminate:sender]; }
 - (void)tick:(NSTimer *)timer { (void)timer; [self event:TICK]; }
 - (void)screensDidWake:(NSNotification *)note { (void)note; [self event:TICK]; }
@@ -576,16 +701,20 @@ static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummar
     stop = [self item:@"停止虚拟屏并关闭恢复" action:@selector(stop:)];
     copyFailure = [self item:@"复制上次失败诊断" action:@selector(copyDiagnostic:)];
     [menu addItem:NSMenuItem.separatorItem];
-    coexist = [self item:@"共存模式 · 允许系统同屏或扩展" action:@selector(coexistClicked:)];
-    coexist.toolTip = @"神舟可临时调整海信分辨率，退出后还原。Mini32 不更换主屏或发起镜像。";
+    coexist = [self item:@"共存模式 · 海信在线时可选档" action:@selector(coexistClicked:)];
+    coexist.toolTip = @"勾选后才能在海信仍连接时建虚拟屏。神舟=虚拟主屏；iPad/华为=海信为主。";
+    layoutMirror = [self item:@"海信布局 · 同屏（两边同一桌面）" action:@selector(layoutMirrorClicked:)];
+    layoutMirror.toolTip = @"电视与远程看同一桌面，远程鼠标可到电视。电视前的人也能看见操作。失败即停。";
+    layoutExtend = [self item:@"海信布局 · 扩展（两块桌面）" action:@selector(layoutExtendClicked:)];
+    layoutExtend.toolTip = @"默认。两块独立桌面；远程需另选屏幕才能操控副屏。神舟：虚拟为主；iPad/华为：海信为主。失败即停。";
     hotplug = [self item:@"HDMI 热插拔自动接管（三台设备）" action:@selector(hotplugClicked:)];
-    hotplug.toolTip = @"拔线时华为和 iPad 沿用当前虚拟屏，神舟按当前档位建屏。接回海信时释放虚拟屏，电视使用自身分辨率。可能短暂断连。";
-    [self item:@"单选 · 海信接入时神舟两档直用主屏" action:NULL];
+    hotplug.toolTip = @"拔线后继续用当前虚拟屏；接回时：华为/iPad→直用海信；神舟→保留虚拟主屏并按布局安排海信。";
+    [self item:@"选档 · 同时最多一块虚拟屏" action:NULL];
     // Each size is a direct action. No disabled parent can hide a valid choice.
     [self addDevice:PROFILE_IPAD large:PROFILE_IPAD_900];
     [self addDevice:PROFILE_HUAWEI large:PROFILE_HUAWEI_1064];
     [self addDevice:PROFILE_SHENZHOU large:PROFILE_SHENZHOU_900];
-    [self item:@"切换可能断连。先准备本地接屏退路" action:NULL];
+    [self item:@"换档可能断连 · 请留现场接屏退路" action:NULL];
     [menu addItem:NSMenuItem.separatorItem];
     topology = [self item:@"" action:NULL];
     for (unsigned i=0; i<4; ++i) rows[i] = [self item:@"" action:NULL];
@@ -651,6 +780,7 @@ int macEntry(int argc, char **argv) {
                 formatScreen(s, line, sizeof line);
                 printf("%s  vendor=%08x model=%08x\n", line, s.vendor, s.model);
                 if (s.hisense && canCreate(&v, s)) {
+                    puts("海信已识别 · 共存选神舟将建虚拟主屏（默认扩展，可选同屏）");
                     ProfileID ids[] = {PROFILE_SHENZHOU, PROFILE_SHENZHOU_900};
                     for (unsigned j=0; j<2; ++j) {
                         CGDisplayModeRef mode = findMode(s, ids[j]);
@@ -691,7 +821,7 @@ int macEntry(int argc, char **argv) {
         }
         flagPath = [dir stringByAppendingPathComponent:@"restore-v1"];
         if (safe && !save(false, PROFILE_HUAWEI, (Screen){0}, false)) return 1;
-        state.io = (Backend){scan,create,drop,save,changeMode,restoreMode,saveHotplug};
+        state.io = (Backend){scan,create,drop,save,changeMode,restoreMode,saveHotplug,setLayout,undoLayout};
         state.hotplug = !safe && [NSUserDefaults.standardUserDefaults boolForKey:hotplugKey];
         state.restore = !safe && loadProfile(&state.profile, &state.host, &state.mirrored);
         NSApplication *app = NSApplication.sharedApplication;

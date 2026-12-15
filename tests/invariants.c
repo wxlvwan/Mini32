@@ -92,7 +92,7 @@ static void testCoexistenceTransition(void) {
     const Screen huawei = {.id=89, .active=true, .w=1920, .h=1280,
                            .pw=3840, .ph=2560, .hz=60};
     frame = (Snapshot){.ok=true, .n=1, .list={tv}};
-    Mini m = {.io={readFrame,makeScreen,releaseScreen,writePref,NULL,NULL,NULL}};
+    Mini m = {.io={readFrame,makeScreen,releaseScreen,writePref,NULL,NULL,NULL,NULL,NULL}};
     act(&m, OPEN, 0);
     act(&m, COEXIST, 0);
     assert(m.host.id == tv.id && canSelect(&m, PROFILE_HUAWEI));
@@ -151,7 +151,7 @@ static void testReportedMirror(void) {
     follower.h = 1280;
     follower.ph = 2560;
     frame = (Snapshot){.ok=true,.n=1,.list={tv}};
-    Mini m = {.io={readFrame,createReportDisplay,releaseScreen,writePref,NULL,NULL,NULL}};
+    Mini m = {.io={readFrame,createReportDisplay,releaseScreen,writePref,NULL,NULL,NULL,NULL,NULL}};
     act(&m, OPEN, 0);
     act(&m, COEXIST, 0);
     selectProfile(&m, PROFILE_HUAWEI, 0);
@@ -197,7 +197,7 @@ static void testReportedDisconnect(void) {
                            .w=1920,.h=1280,.pw=3840,.ph=2560,.hz=60};
     for (int pass=0; pass<5; ++pass) {
         unsigned before = creates;
-        Mini m = {.io={readFrame,createHuawei106,releaseScreen,writePref,NULL,NULL,NULL},.hotplug=true};
+        Mini m = {.io={readFrame,createHuawei106,releaseScreen,writePref,NULL,NULL,NULL,NULL,NULL},.hotplug=true};
         frame = (Snapshot){.ok=true,.n=1,.list={tv}};
         act(&m,OPEN,0);
         act(&m,COEXIST,0);
@@ -308,7 +308,7 @@ static void testStableHost(void) {
     const Screen tv = {.id=3,.vendor=42,.model=123,.active=true,.main=true,
                        .w=1920,.h=1080,.pw=3840,.ph=2160,.hz=60};
     frame = (Snapshot){.ok=true,.n=1,.list={tv}};
-    Mini m = {.io={finalDrift,makeScreen,releaseScreen,writePref,NULL,NULL,NULL}};
+    Mini m = {.io={finalDrift,makeScreen,releaseScreen,writePref,NULL,NULL,NULL,NULL,NULL}};
     unsigned before = creates;
     act(&m, OPEN, 0);
     act(&m, COEXIST, 0);
@@ -352,7 +352,8 @@ static void testModeGuards(void) {
     Snapshot v = {.ok=true,.n=1,.list={tv}};
     ProfileID large = PROFILE_SHENZHOU_900;
     assert(canChangeMode(&v,tv,large));
-    assert(!canSubmit(&v,tv,large) && !canSubmit(&v,tv,PROFILE_SHENZHOU));
+    // Hisense may host a Shenzhou virtual main display when layout is available.
+    assert(canSubmit(&v,tv,large) && canSubmit(&v,tv,PROFILE_SHENZHOU));
     assert(!canChangeMode(&v,tv,PROFILE_IPAD) && !canChangeMode(&v,tv,PROFILE_SHENZHOU));
     assert(!canChangeMode(&v,tv,PROFILE_COUNT));
     v.list[0].modeID = 22;
@@ -404,7 +405,7 @@ static void testHotplugRaces(void) {
                                   .active=true,.w=1920,.h=1080,.pw=1920,.ph=1080,.hz=60};
     unsigned before = creates;
     for (int pass=0; pass<3; ++pass) {
-        Mini m = {.io={changedDuringHandoff,makeScreen,releaseScreen,writePref,NULL,NULL,NULL},
+        Mini m = {.io={changedDuringHandoff,makeScreen,releaseScreen,writePref,NULL,NULL,NULL,NULL,NULL},
                   .hotplug=true,.host=tv,.phase=DIRECT,.profile=PROFILE_SHENZHOU};
         frame = (Snapshot){.ok=true,.n=1,.list={placeholder88}};
         // A selection queued on the old host must not start another profile.
@@ -433,6 +434,228 @@ static void testHotplugRaces(void) {
     }
     puts("PASS HDMI stale selection, duplicate ticks, delayed timer, final scan races and stop");
 }
+static unsigned layoutCalls, undoLayoutCalls;
+static bool layoutActive, layoutSavedPref;
+static const char *mockSetLayout(Screen host, uint32_t owned, bool mirror, bool virtualMain) {
+    (void)mirror;
+    (void)virtualMain;
+    assert(allocated && host.hisense && owned == 88u + (unsigned)activeProfile);
+    assert(!layoutActive);
+    ++layoutCalls;
+    layoutActive = true;
+    return NULL;
+}
+static const char *mockUndoLayout(Screen host, uint32_t owned) {
+    assert(allocated && host.hisense && owned == 88u + (unsigned)activeProfile);
+    if (!layoutActive) return NULL;
+    ++undoLayoutCalls;
+    layoutActive = false;
+    return NULL;
+}
+static bool saveCoexistPref(bool p, ProfileID id, Screen host, bool mirrored) {
+    (void)mirrored;
+    if (p) assert(allocated && id == activeProfile && host.vendor);
+    layoutSavedPref = p;
+    return true;
+}
+static void testLayoutSettleAndTimeout(void) {
+    const Screen tv = {.id=3, .vendor=0x20a3, .model=47, .serial=9, .hisense=true,
+                       .active=true, .main=true, .w=1920, .h=1080,
+                       .pw=3840, .ph=2160, .hz=60};
+    Screen tvSide = tv;
+    tvSide.main = false;
+    const Screen shenzhouSide = {.id=88+PROFILE_SHENZHOU, .vendor=MINI_VENDOR, .active=true,
+                                 .main=false, .w=1920, .h=1080, .pw=3840, .ph=2160, .hz=60};
+    const Screen huaweiMain = {.id=88+PROFILE_HUAWEI, .vendor=MINI_VENDOR, .active=true,
+                               .main=true, .w=1920, .h=1280, .pw=3840, .ph=2560, .hz=60};
+
+    // 1. Manual Hisense + Shenzhou: delayed 1-2s main flag update settles within SETTLE_SEC
+    // without calling setLayout a second time, then enters TRIAL.
+    layoutCalls = undoLayoutCalls = 0;
+    layoutActive = layoutSavedPref = false;
+    frame = (Snapshot){.ok=true, .n=1, .list={tv}};
+    Mini m = {.io={readFrame,makeScreen,releaseScreen,saveCoexistPref,NULL,NULL,NULL,mockSetLayout,mockUndoLayout}};
+    act(&m, OPEN, 0);
+    act(&m, COEXIST, 0);
+    selectProfile(&m, PROFILE_SHENZHOU, 0);
+    for (int t = 1; t <= 3; ++t) act(&m, TICK, t);
+    assert(m.phase == CHECKING && m.owned == 88 + PROFILE_SHENZHOU && layoutCalls == 0);
+    frame = (Snapshot){.ok=true, .n=2, .list={tv, shenzhouSide}};
+    act(&m, TICK, 4);
+    assert(m.phase == CHECKING && m.layoutApplied && layoutCalls == 1 && !m.diagnostic[0]);
+    assert(strstr(m.note, "等待系统完成屏幕重排"));
+    act(&m, TICK, 5);
+    act(&m, TICK, 6);
+    assert(m.phase == CHECKING && layoutCalls == 1 && undoLayoutCalls == 0 && !m.diagnostic[0]);
+    frame.list[0].main = false;
+    frame.list[1].main = true;
+    act(&m, TICK, 6.5);
+    assert(m.phase == TRIAL && m.problemSince < 0 && layoutCalls == 1 && !m.diagnostic[0]);
+    // A layout change click arriving at exact TRIAL deadline must not revive the expired trial.
+    chooseLayout(&m, true, m.deadline);
+    assert(m.phase == IDLE && !allocated && !m.owned && layoutCalls == 1 && undoLayoutCalls == 1);
+
+    // 2. Automatic restore: delayed 1-2s main flag update after setLayout settles -> LIVE.
+    layoutCalls = undoLayoutCalls = 0;
+    layoutActive = false;
+    layoutSavedPref = true;
+    frame = (Snapshot){.ok=true, .n=1, .list={tv}};
+    Screen savedHost = {.vendor=tv.vendor, .model=tv.model, .serial=tv.serial};
+    Mini autoM = {.io={readFrame,makeScreen,releaseScreen,saveCoexistPref,NULL,NULL,NULL,mockSetLayout,mockUndoLayout},
+                  .restore=true, .profile=PROFILE_HUAWEI, .host=savedHost, .mirrored=false};
+    act(&autoM, OPEN, 0);
+    assert(autoM.phase == COUNTDOWN && !autoM.wantMirror);
+    act(&autoM, TICK, LOGIN_SEC);
+    assert(autoM.phase == CHECKING && autoM.automatic && autoM.owned == 88 + PROFILE_HUAWEI && !layoutSavedPref);
+    frame = (Snapshot){.ok=true, .n=2, .list={tvSide, huaweiMain}};
+    act(&autoM, TICK, LOGIN_SEC + 1);
+    assert(autoM.phase == CHECKING && autoM.layoutApplied && layoutCalls == 1 && !autoM.diagnostic[0]);
+    act(&autoM, TICK, LOGIN_SEC + 2);
+    act(&autoM, TICK, LOGIN_SEC + 3);
+    assert(autoM.phase == CHECKING && layoutCalls == 1 && undoLayoutCalls == 0 && !autoM.diagnostic[0]);
+    frame.list[0].main = true;
+    frame.list[1].main = false;
+    act(&autoM, TICK, LOGIN_SEC + 3.5);
+    assert(autoM.phase == LIVE && autoM.restore && layoutSavedPref && layoutCalls == 1 && !autoM.diagnostic[0]);
+    act(&autoM, STOP, LOGIN_SEC + 5);
+    assert(autoM.phase == IDLE && !allocated && !layoutSavedPref && undoLayoutCalls == 1);
+
+    // 3. Exceeding SETTLE_SEC and CHECK_SEC without target layout: single failure to IDLE, no retry.
+    layoutCalls = undoLayoutCalls = 0;
+    layoutActive = false;
+    frame = (Snapshot){.ok=true, .n=1, .list={tv}};
+    Mini settleFail = {.io={readFrame,makeScreen,releaseScreen,saveCoexistPref,NULL,NULL,NULL,mockSetLayout,mockUndoLayout}};
+    act(&settleFail, OPEN, 0);
+    act(&settleFail, COEXIST, 0);
+    selectProfile(&settleFail, PROFILE_HUAWEI, 0);
+    unsigned createdBefore = creates;
+    frame = (Snapshot){.ok=true, .n=2, .list={tvSide, huaweiMain}};
+    act(&settleFail, TICK, 1);
+    assert(settleFail.phase == CHECKING && layoutCalls == 1);
+    act(&settleFail, TICK, 2);
+    act(&settleFail, TICK, 3);
+    assert(settleFail.phase == CHECKING && layoutCalls == 1);
+    act(&settleFail, TICK, 1 + SETTLE_SEC);
+    assert(settleFail.phase == IDLE && !allocated && !settleFail.owned && settleFail.diagnostic[0]);
+    assert(layoutCalls == 1 && undoLayoutCalls == 1);
+    for (int t = 1 + SETTLE_SEC + 1; t <= 1 + CHECK_SEC + 5; ++t) act(&settleFail, TICK, t);
+    assert(settleFail.phase == IDLE && !allocated && creates == createdBefore && layoutCalls == 1);
+
+    layoutCalls = undoLayoutCalls = 0;
+    layoutActive = false;
+    frame = (Snapshot){.ok=true, .n=1, .list={tv}};
+    Mini checkFail = {.io={readFrame,makeScreen,releaseScreen,saveCoexistPref,NULL,NULL,NULL,mockSetLayout,mockUndoLayout}};
+    act(&checkFail, OPEN, 0);
+    act(&checkFail, COEXIST, 0);
+    selectProfile(&checkFail, PROFILE_HUAWEI, 0);
+    createdBefore = creates;
+    for (int t = 1; t < CHECK_SEC; ++t) {
+        act(&checkFail, TICK, t);
+        assert(checkFail.phase == CHECKING && !layoutCalls);
+    }
+    act(&checkFail, TICK, CHECK_SEC);
+    assert(checkFail.phase == IDLE && !allocated && !checkFail.owned);
+    assert(strstr(checkFail.diagnostic, "未能形成目标扩展布局"));
+    for (int t = CHECK_SEC + 1; t <= CHECK_SEC + 5; ++t) act(&checkFail, TICK, t);
+    assert(checkFail.phase == IDLE && !allocated && creates == createdBefore && !layoutCalls);
+
+    // 4. Late manual layout switch at t=8.5 during CHECKING must reset the 10s CHECK_SEC
+    // deadline (to 18.5) so a 2s rearrange finishing at t=10.5 enters TRIAL instead of expiring at t=10.
+    layoutCalls = undoLayoutCalls = 0;
+    layoutActive = false;
+    frame = (Snapshot){.ok=true, .n=1, .list={tv}};
+    Mini lateSwitch = {.io={readFrame,makeScreen,releaseScreen,saveCoexistPref,NULL,NULL,NULL,mockSetLayout,mockUndoLayout}};
+    act(&lateSwitch, OPEN, 0);
+    act(&lateSwitch, COEXIST, 0);
+    selectProfile(&lateSwitch, PROFILE_HUAWEI, 0);
+    assert(lateSwitch.phase == CHECKING && lateSwitch.deadline == CHECK_SEC);
+    Screen huaweiZeroHz = {.id=88+PROFILE_HUAWEI, .vendor=MINI_VENDOR, .active=true,
+                           .main=false, .w=1920, .h=1280, .pw=3840, .ph=2560, .hz=0};
+    frame = (Snapshot){.ok=true, .n=2, .list={tv, huaweiZeroHz}};
+    act(&lateSwitch, TICK, 8);
+    assert(lateSwitch.phase == CHECKING && lateSwitch.deadline == CHECK_SEC);
+    chooseLayout(&lateSwitch, true, 8.5);
+    assert(lateSwitch.phase == CHECKING && lateSwitch.wantMirror && layoutCalls == 1);
+    assert(lateSwitch.deadline == 8.5 + CHECK_SEC && lateSwitch.settleUntil == 8.5 + SETTLE_SEC);
+    act(&lateSwitch, TICK, 9.5);
+    assert(lateSwitch.phase == CHECKING && layoutCalls == 1 && !lateSwitch.diagnostic[0]);
+    // At t=10.0 (past original deadline=10), mirror forms with transitional 0 Hz; must keep waiting.
+    Screen huaweiMirror = huaweiZeroHz;
+    huaweiMirror.main = huaweiMirror.mirror = true;
+    Screen tvFollower = tv;
+    tvFollower.main = tvFollower.active = false;
+    tvFollower.mirror = true;
+    tvFollower.mirrorOf = huaweiMirror.id;
+    frame = (Snapshot){.ok=true, .n=2, .list={huaweiMirror, tvFollower}};
+    act(&lateSwitch, TICK, 10.0);
+    assert(lateSwitch.phase == CHECKING && layoutCalls == 1 && !lateSwitch.diagnostic[0]);
+    // At t=10.5 (2s after chooseLayout, > old deadline=10, < new deadline=18.5), 60 Hz mirror settles -> TRIAL.
+    frame.list[0].hz = 60;
+    act(&lateSwitch, TICK, 10.5);
+    assert(lateSwitch.phase == TRIAL && lateSwitch.mirrored && layoutCalls == 1 && !lateSwitch.diagnostic[0]);
+    act(&lateSwitch, STOP, 11);
+    assert(lateSwitch.phase == IDLE && !allocated && undoLayoutCalls == 1);
+    puts("PASS Hisense setLayout delayed main settle (manual TRIAL / auto LIVE), late CHECKING deadline reset, timeout to IDLE");
+}
+static void testShenzhouVirtualMainSwitch(void) {
+    const Screen tv = {.id=3, .vendor=0x20a3, .model=47, .serial=9, .hisense=true,
+                       .active=true, .main=true, .w=1920, .h=1080,
+                       .pw=3840, .ph=2160, .hz=60};
+    Screen tvSide = tv;
+    tvSide.main = false;
+    const Screen szSide = {.id=88+PROFILE_SHENZHOU, .vendor=MINI_VENDOR, .active=true,
+                           .main=false, .w=1920, .h=1080, .pw=3840, .ph=2160, .hz=60};
+    const Screen szMain = {.id=88+PROFILE_SHENZHOU, .vendor=MINI_VENDOR, .active=true,
+                           .main=true, .w=1920, .h=1080, .pw=3840, .ph=2160, .hz=60};
+    const ProfileID targets[] = {PROFILE_HUAWEI, PROFILE_IPAD};
+    for (unsigned i = 0; i < sizeof targets / sizeof *targets; ++i) {
+        ProfileID target = targets[i];
+        const Profile *tp = &profiles[target];
+        layoutCalls = undoLayoutCalls = 0;
+        layoutActive = layoutSavedPref = false;
+        frame = (Snapshot){.ok=true, .n=1, .list={tv}};
+        Mini m = {.io={readFrame,makeScreen,releaseScreen,saveCoexistPref,NULL,NULL,NULL,mockSetLayout,mockUndoLayout}};
+        act(&m, OPEN, 0);
+        act(&m, COEXIST, 0);
+        selectProfile(&m, PROFILE_SHENZHOU, 0);
+        for (int t = 1; t <= 3; ++t) act(&m, TICK, t);
+        frame = (Snapshot){.ok=true, .n=2, .list={tv, szSide}};
+        act(&m, TICK, 4);
+        frame = (Snapshot){.ok=true, .n=2, .list={szMain, tvSide}};
+        act(&m, TICK, 4.5);
+        act(&m, KEEP, 5);
+        assert(m.phase == LIVE && m.owned == szMain.id && layoutCalls == 1);
+
+        // Switch to Huawei/iPad while old Shenzhou is still online and tv.main is still false.
+        selectProfile(&m, target, 10);
+        assert(m.phase == SWITCHING && !m.owned && m.retiring == szMain.id);
+        assert(undoLayoutCalls == 1 && !m.diagnostic[0]);
+        act(&m, TICK, 11);
+        assert(m.phase == SWITCHING && !m.diagnostic[0]);
+
+        // Old Shenzhou retires offline, but Hisense briefly still reports tv.main == false.
+        frame = (Snapshot){.ok=true, .n=1, .list={tvSide}};
+        act(&m, TICK, 12);
+        assert(m.phase == SWITCHING && !m.owned && !m.diagnostic[0]);
+
+        // Hisense regains tv.main == true -> transitions cleanly into STABILIZING -> creates new display.
+        frame = (Snapshot){.ok=true, .n=1, .list={tv}};
+        act(&m, TICK, 13);
+        assert(m.phase == STABILIZING && m.stableSamples == 1 && !m.retiring && !m.diagnostic[0]);
+        for (int t = 14; t <= 16; ++t) act(&m, TICK, t);
+        assert(m.phase == CHECKING && allocated && m.owned == 88u + (unsigned)target && m.profile == target);
+        Screen tabletSide = {.id=88u+(unsigned)target, .vendor=MINI_VENDOR, .active=true, .main=false,
+                             .w=tp->w, .h=tp->h, .pw=tp->w*SCALE, .ph=tp->h*SCALE, .hz=60};
+        frame = (Snapshot){.ok=true, .n=2, .list={tv, tabletSide}};
+        act(&m, TICK, 17);
+        assert(m.phase == TRIAL && !m.mirrored && !m.diagnostic[0]);
+        act(&m, KEEP, 18);
+        assert(m.phase == LIVE && m.owned == tabletSide.id);
+        act(&m, STOP, 19);
+        assert(m.phase == IDLE && !allocated && !m.owned);
+    }
+    puts("PASS Shenzhou virtual-main switch to Huawei/iPad waits through retiring display and transient tv.main=false");
+}
 int main(void) {
     testHotplugRaces();
     testModeGuards();
@@ -444,6 +667,8 @@ int main(void) {
     testCoexistenceTransition();
     testReportedMirror();
     testReportedDisconnect();
+    testLayoutSettleAndTimeout();
+    testShenzhouVirtualMainSwitch();
     creates = releases = 0;
     const Screen fallback = {.id=1, .vendor=0x756e6b6e, .model=0x76697274};
     const Screen own[PROFILE_COUNT] = {
@@ -490,7 +715,7 @@ int main(void) {
     frame.list[1] = fallback;
     assert(!allowed(frame));
     frame = (Snapshot){.ok=true,.n=1,.list={fallback}};
-    Mini m = {.io={readFrame,makeScreen,releaseScreen,writePref,NULL,NULL,NULL}};
+    Mini m = {.io={readFrame,makeScreen,releaseScreen,writePref,NULL,NULL,NULL,NULL,NULL}};
     act(&m, OPEN, 0);
     assert(!canSelect(&m, PROFILE_COUNT));
     selectProfile(&m, PROFILE_COUNT, 0);

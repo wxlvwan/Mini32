@@ -255,178 +255,144 @@ for large in ipad-900 huawei-1064 shenzhou-900; do
 done
 expect all-large-mirror '保持中 owned=36 created=4 dropped=3 restore=0 profile=ipad-900 host=9 online=2' \
     physical coexist pair ipad-900 +1 keep huawei-1064 +4 keep shenzhou-900 +4 keep ipad-900 +60
-# Reproduce the 4K / 60 Hz desktop. A matching Shenzhou size never creates a mirror.
+# Hisense + Shenzhou: create virtual main + layout TV as side (no DIRECT/mode write).
 waiting='等待主屏稳定 owned=0 created=1 dropped=1 restore=0'
-direct='直用主屏 owned=0 created=0 dropped=0 restore=0 profile=shenzhou host=9 online=1'
+tvComp9='保持中 owned=34 created=1 dropped=0 restore=0 profile=shenzhou host=9 online=2'
+tvComp9Big='保持中 owned=35 created=1 dropped=0 restore=0 profile=shenzhou-900 host=9 online=2'
+directOther='直用主屏 owned=0 created=0 dropped=0 restore=0 profile=shenzhou host=9 online=1'
 expect tv-guard "$idle" tv4k shenzhou +60
 expect tv-start-wait '等待主屏稳定 owned=0 created=0' tv4k coexist shenzhou +2
-expect tv-start-direct "$direct" tv4k coexist pair shenzhou +3 +900
-expect tv-direct-5994 "$direct" tv4k host5994 coexist shenzhou +3
-expect tv-direct-900 '直用主屏 owned=0 created=0 dropped=0 restore=0 profile=shenzhou-900 ' tv900 coexist shenzhou-900 +3
-expect tv-direct-idempotent "$direct" tv4k coexist shenzhou +3 shenzhou toggle keep +60
-expect tv-direct-stop "$idle profile=- host=0" tv4k coexist shenzhou +3 stop +10
-expect tv-direct-exit "$idle" tv4k coexist shenzhou +3 reopen +60
-expect tv-direct-other '保持中 owned=32 created=1 dropped=0' tv4k coexist pair shenzhou +3 huawei +1 keep
-expect tv-direct-back '直用主屏 owned=0 created=1 dropped=1' tv4k coexist pair shenzhou +3 huawei +1 keep shenzhou +3
+expect tv-start-companion "$tvComp9" tv4k coexist pair shenzhou +3 +3 keep
+expect tv-companion-5994 "$tvComp9" tv4k host5994 coexist shenzhou +3 +3 keep
+expect tv-companion-900 "$tvComp9Big" tv900 coexist shenzhou-900 +3 +3 keep
+expect tv-companion-idempotent 'profile=shenzhou host=9 online=2' tv4k coexist shenzhou +3 +3 keep shenzhou toggle keep +60
+expect tv-companion-stop "$gone" tv4k coexist shenzhou +3 stop +10
+expect tv-companion-exit "$gone" tv4k coexist shenzhou +3 reopen +60
+expect tv-companion-other '保持中 owned=32' tv4k coexist pair shenzhou +3 +3 keep huawei +4 keep
+expect tv-companion-back 'profile=shenzhou host=9 online=2' tv4k coexist pair shenzhou +3 +3 keep huawei +4 keep shenzhou +3 +3 keep
 for src in ipad ipad-900 huawei huawei-1064; do
     expect "tv-$src-early" "$waiting" tv4k coexist pair "$src" +1 keep shenzhou +2 keep toggle
-    expect "tv-$src-direct" '直用主屏 owned=0 created=1 dropped=1 restore=0 profile=shenzhou host=9 online=1' \
-        tv4k coexist reverse pair "$src" +1 keep toggle shenzhou +3 +60
+    expect "tv-$src-companion" 'profile=shenzhou host=9 online=2' \
+        tv4k coexist reverse pair "$src" +1 keep toggle shenzhou +3 +3 keep
     expect "tv-$src-900-wait" "$waiting" tv4k coexist pair "$src" +1 keep shenzhou-900 +2
-    expect "tv-$src-900-trial" '主屏待确认 owned=0 created=1 dropped=1 restore=0' \
-        tv4k coexist pair "$src" +1 keep shenzhou-900 +4
+    expect "tv-$src-900-trial" '待确认 owned=35 created=2 dropped=1 restore=0 profile=shenzhou-900' \
+        tv4k coexist pair "$src" +1 keep shenzhou-900 +3 +3
 done
 expect tv-lag-then-stable "$waiting" tv4k coexist pair huawei +1 keep lag shenzhou +7 retired +2
-expect tv-lag-ready '直用主屏 owned=0 created=1 dropped=1' tv4k coexist pair huawei +1 keep lag shenzhou +7 retired +3
+expect tv-lag-ready '核验中 owned=34 created=2 dropped=1' tv4k coexist pair huawei +1 keep lag shenzhou +7 retired +3
 expect tv-no-overlap "$gone" tv4k coexist pair huawei +1 keep lag shenzhou +10 retired +10
 expect tv-cancel "$gone" tv4k coexist pair ipad +1 keep toggle shenzhou-900 +2 stop +60
 expect tv-reopen "$gone" tv4k coexist pair ipad +1 keep toggle shenzhou-900 +2 reopen +60
 expect tv-other-waits "$waiting" tv4k coexist pair ipad +1 keep huawei +2
 expect tv-other-ready '待确认 owned=32 created=2 dropped=1' tv4k coexist pair ipad +1 keep huawei +4
-expect tv-unconfirmed '待机 owned=0 created=1 dropped=1 restore=0' tv4k coexist pair ipad +1 keep toggle shenzhou-900 +49
-expect tv-trial-only '直用主屏 owned=0 created=1 dropped=1 restore=0' tv4k coexist pair ipad +1 keep toggle shenzhou-900 +4 keep toggle
-expect tv-reconfirm '主屏待确认 owned=0 created=0 dropped=0 restore=0' tv4k coexist pair shenzhou-900 +4 keep shenzhou +3 shenzhou-900 +4
-expect tv-restore-matching '直用主屏 owned=0 created=1 dropped=1 restore=0' physical coexist pair shenzhou +4 keep toggle reopen tv4k +18
-expect tv-restore-no-900 "$gone" physical coexist pair shenzhou-900 +4 keep toggle reopen tv4k +60
-expect tv-restore-no-900-reason '不自动恢复' physical coexist pair shenzhou-900 +4 keep toggle reopen tv4k +60 diagnostic
+expect tv-unconfirmed '待机 owned=0 created=2 dropped=2 restore=0' tv4k coexist pair ipad +1 keep toggle shenzhou-900 +3 +3 +49
+expect tv-trial-only 'profile=shenzhou-900 host=9 online=2' tv4k coexist pair ipad +1 keep toggle shenzhou-900 +3 +3 keep toggle
+expect tv-reconfirm '待确认 owned=34 created=2 dropped=1' tv4k coexist pair shenzhou-900 +3 +3 keep shenzhou +3 +3
+expect tv-restore-matching '核验中 owned=34' physical coexist pair shenzhou +3 +3 keep toggle reopen tv4k +18
+expect tv-restore-900 '核验中 owned=35' physical coexist pair shenzhou-900 +3 +3 keep toggle reopen tv4k +18
 expect tv-restore-unchanged '保持中 owned=33 created=2 dropped=1 restore=1' tv4k coexist pair ipad +1 keep toggle reopen +16
 expect tv-restore-disarm-fails '保持中 owned=33 created=1 dropped=0 restore=1' tv4k coexist pair ipad +1 keep toggle nosave shenzhou +60
 for fault in host1x host30 hostzero host5994 tv900; do
     expect "tv-reset-$fault" "$waiting" tv4k coexist pair huawei +1 keep shenzhou +2 "$fault" +1 tv4k host60 +2
     expect "tv-unstable-$fault" "$gone" tv4k coexist pair huawei +1 keep shenzhou-900 +2 "$fault" +60
 done
-expect tv-restore-timing '直用主屏 owned=0 created=1 dropped=1' tv4k coexist pair huawei +1 keep shenzhou +2 host30 +1 host60 +3
+expect tv-restore-timing '核验中 owned=34' tv4k coexist pair huawei +1 keep shenzhou +2 host30 +1 host60 +3
 expect tv-wrong-mode '未在 10 秒内恢复并稳定' tv4k coexist pair huawei +1 keep shenzhou +1 host1x +15 diagnostic
-for fault in badscan empty replace newid extra hostmirror inactive takeover; do
+for fault in badscan empty replace newid extra hostmirror inactive; do
     expect "tv-wait-conflict-$fault" "$gone" tv4k coexist pair ipad +1 keep shenzhou-900 +2 "$fault" +60
-    expect "tv-direct-conflict-$fault" "$idle" tv4k coexist shenzhou +3 "$fault" +60
 done
-expect tv-direct-drift "$idle" tv4k coexist shenzhou +3 host30 host60 +60
-expect tv-direct-reselect '直用主屏 owned=0 created=0' tv4k coexist shenzhou +1 huawei +2
+for fault in badscan replace newid extra hostmirror inactive; do
+    expect "tv-companion-conflict-$fault" "$gone" tv4k coexist shenzhou +3 +3 keep "$fault" +60
+done
+# empty removes the TV only: keep the Shenzhou virtual main display.
+expect tv-companion-conflict-empty '保持中 owned=34 created=1 dropped=0 restore=0 profile=shenzhou host=0 online=1' tv4k coexist shenzhou +3 +3 keep empty +60
+expect tv-wait-conflict-takeover "$gone" tv4k coexist pair ipad +1 keep shenzhou-900 +2 takeover +60
+# takeover on the side TV is ignored once virtual-main layout matches.
+expect tv-companion-conflict-takeover "$tvComp9" tv4k coexist shenzhou +3 +3 keep takeover +60
+expect tv-companion-drift "$tvComp9" tv4k coexist shenzhou +3 +3 keep host30 host60 +60
+expect tv-companion-reselect '核验中 owned=34' tv4k coexist shenzhou +1 huawei +2
 expect tv-4k-30 "$idle" tv4k host30 coexist shenzhou +60
 expect tv-4k-30-large "$idle" tv4k host30 coexist shenzhou-900 +60
 expect tv-4k-no-rate "$idle" tv4k hostzero coexist shenzhou +60
-# Real-host mode transitions use no virtual objects and no persisted restoration.
-modeTrial='主屏待确认 owned=0 created=0 dropped=0 restore=0 profile=shenzhou-900 host=9 online=1'
-modeLive='直用主屏 owned=0 created=0 dropped=0 restore=0 profile=shenzhou-900 host=9 online=1'
-originalBack='1920×1080  /  3840×2160 px  60.00 Hz | writes=1 undos=1 mode=0'
-noChange='writes=0 undos=0 mode=0'
-expect tv-mode-start '核验主屏 owned=0 created=0 dropped=0' tv4k coexist shenzhou-900 +3
-expect tv-mode-first "$modeTrial" tv4k coexist shenzhou-900 +4
-expect tv-mode-keep-early "$modeTrial" tv4k coexist shenzhou-900 +3 keep +1
-expect tv-mode-keep-last "$modeLive" tv4k coexist shenzhou-900 +48 keep +300
-expect tv-mode-keep-late "$originalBack" tv4k coexist shenzhou-900 +49 keep
-expect tv-mode-quit "$originalBack" tv4k coexist shenzhou-900 +4 keep reopen +90
-expect tv-mode-reverse '1600×900  /  3200×1800 px  60.00 Hz | writes=1 undos=1 mode=0' tv900 coexist shenzhou +4 keep stop
-expect tv-mode-existing "$noChange" tv900 coexist shenzhou-900 +50 stop
-expect tv-mode-fractional '3200×1800 px  59.94 Hz | writes=1 undos=0 mode=1' tv4k host5994 coexist shenzhou-900 +4 keep
-expect tv-mode-no-login "$noChange" physical coexist pair shenzhou-900 +4 keep toggle reopen tv4k +60
-expect tv-mode-no-inherit "$originalBack" tv4k coexist pair ipad +1 keep toggle shenzhou-900 +4 keep toggle reopen +90
-expect tv-mode-dup 'writes=1 undos=0 mode=1' tv4k coexist shenzhou-900 +4 keep shenzhou-900 +120
-expect tv-mode-normal "$direct" tv4k coexist shenzhou-900 +4 keep shenzhou +3
-expect tv-mode-restart-timer "$modeTrial" tv4k coexist shenzhou-900 +4 keep shenzhou +3 shenzhou-900 +4
-expect tv-mode-trial-switch "$originalBack" tv4k coexist shenzhou-900 +4 shenzhou +3
-expect tv-mode-check-stop "$originalBack" tv4k coexist shenzhou-900 +3 stop
-expect tv-mode-trial-stop "$originalBack" tv4k coexist shenzhou-900 +4 stop
-expect tv-mode-live-stop "$originalBack" tv4k coexist shenzhou-900 +4 keep stop stop +20
-expect tv-mode-timeout "$originalBack" tv4k coexist shenzhou-900 +49
-expect tv-mode-timeout-diag '已恢复原主屏分辨率' tv4k coexist shenzhou-900 +49 diagnostic
-expect tv-mode-reject 'writes=1 undos=0 mode=0' tv4k coexist rejectmode shenzhou-900 +60
-expect tv-mode-readback "$originalBack" tv4k coexist wrongmode shenzhou-900 +60
-expect tv-mode-rate-drift "$originalBack" tv4k coexist shenzhou-900 +4 keep host30 +10
-expect tv-mode-undo-fail "$idle" tv4k coexist shenzhou-900 +4 keep undofail ipad +30
-expect tv-mode-undo-fail-diag '未能确认恢复' tv4k coexist shenzhou-900 +4 undofail stop diagnostic
-expect tv-mode-undo-fail-expired '未能确认恢复' tv4k coexist shenzhou-900 +4 undofail +50 diagnostic
-expect tv-mode-cancel-before "$noChange" tv4k coexist shenzhou-900 +2 stop +60
+# Non-Hisense 4K still uses DIRECT / mode path (no layout companion).
+expect tv-other-direct "$directOther" other4k coexist shenzhou +3
+expect tv-other-mode-start '未确认海信主屏或起始模式' other4k coexist shenzhou-900 +3
+expect tv-mode-existing 'writes=0 undos=0 mode=0' tv900 coexist shenzhou-900 +3 +3 keep stop
+expect tv-mode-cancel-before 'writes=0 undos=0 mode=0' tv4k coexist shenzhou-900 +2 stop +60
 expect tv-mode-other-tv "$idle" other4k coexist shenzhou-900 +60
-expect tv-mode-other-tv-write "$noChange" other4k coexist shenzhou-900 +60
-expect tv-mode-other-matching "$direct" other4k coexist shenzhou +3
-expect tv-mode-1x-initial "$idle" tv4k host1x coexist shenzhou-900 +60
-for fault in nomode lowmode slowmode; do
-    expect "tv-mode-$fault" "$idle" tv4k coexist "$fault" shenzhou-900 +60
-    expect "tv-mode-no-write-$fault" "$noChange" tv4k coexist "$fault" shenzhou-900 +60
-    expect "tv-mode-no-fallback-$fault" "$gone" tv4k coexist pair ipad +1 keep "$fault" shenzhou-900 +60
-done
-for fault in extra othermode replace newid badscan hostmirror inactive takeover empty; do
-    expect "tv-mode-unsafe-$fault" 'writes=1 undos=0 mode=0' tv4k coexist shenzhou-900 +4 keep "$fault" +60
-    expect "tv-mode-cancel-$fault" "$idle" tv4k coexist shenzhou-900 +4 "$fault" +60
-done
+expect tv-mode-other-tv-write 'writes=0 undos=0 mode=0' other4k coexist shenzhou-900 +60
 for dst in ipad ipad-900 huawei huawei-1064; do
-    expect "tv-mode-before-$dst" "$originalBack" tv4k coexist shenzhou-900 +4 keep "$dst" +2
-    expect "tv-mode-after-$dst" "profile=$dst host=9 online=2" tv4k coexist pair shenzhou-900 +4 keep "$dst" +4 keep
-    expect "tv-mode-return-$dst" 'writes=2 undos=1 mode=1' tv4k coexist pair shenzhou-900 +4 keep "$dst" +4 keep shenzhou-900 +4
+    expect "tv-companion-before-$dst" 'writes=0 undos=0 mode=0' tv4k coexist shenzhou-900 +3 +3 keep "$dst" +2
+    expect "tv-companion-after-$dst" "profile=$dst host=9 online=2" tv4k coexist pair shenzhou-900 +3 +3 keep "$dst" +4 keep
+    expect "tv-companion-return-$dst" 'profile=shenzhou-900 host=9 online=2' \
+        tv4k coexist pair shenzhou-900 +3 +3 keep "$dst" +4 keep shenzhou-900 +3 +3 keep
 done
 # v0.10.0: reproduce HISENSE #3 -> 1x placeholder #88 -> real HDMI.
 tvDirect='直用主屏 owned=0 created=1 dropped=1 restore=0 profile=shenzhou host=3 online=1'
+# After HDMI return, Shenzhou keeps the virtual main display; Hisense joins as side/mirror.
+tvCompanion='保持中 owned=34 created=1 dropped=0 restore=0 profile=shenzhou host=3 online=2'
+tvCompanionBig='保持中 owned=35 created=1 dropped=0 restore=0 profile=shenzhou-900 host=3 online=2'
 autoStd='保持中 owned=34 created=1 dropped=0 restore=0 profile=shenzhou host=0 online=1'
 autoBig='保持中 owned=35 created=1 dropped=0 restore=0 profile=shenzhou-900 host=0 online=1'
 noAuto='等待无头接管 owned=0 created=0 dropped=0 restore=0'
-expect hdmi-default 'hotplug=0 takeover=0' hisense coexist shenzhou +3 unplug +90
-expect hdmi-old-guard "$idle" hisense coexist shenzhou +3 unplug +90
+# HDMI: create Shenzhou companion first, then unplug/replug around the virtual main.
+sz='hisense hotplug coexist shenzhou +3 +3 keep'
+sz900='hisense hotplug coexist shenzhou-900 +3 +3 keep'
+expect hdmi-default 'hotplug=0 takeover=0' hisense coexist shenzhou +3 +3 keep unplug +90
+expect hdmi-old-guard "$autoStd" hisense coexist shenzhou +3 +3 keep unplug +4
 expect hdmi-idle "$idle" hotplug hisense unplug +90 hisense +12
 expect hdmi-toggle-only "$idle" hisense hotplug coexist unplug +90
 expect hdmi-pref-on 'hotplug=1 takeover=0' hotplug reopen +60
 expect hdmi-pref-off 'hotplug=0 takeover=0' hotplug reopen hotplug reopen +60
 expect hdmi-pref-error 'hotplug=0 takeover=0' nosave hotplug
-expect hdmi-standby-after-reopen "$idle" hisense hotplug coexist shenzhou +3 unplug +2 reopen +90
-expect hdmi-88 '#88 主屏  1920×1080  /  1920×1080 px  60.00 Hz  疑似占位' hisense hotplug coexist shenzhou +3 unplug
-expect hdmi-initial-wait "$noAuto" hisense hotplug coexist shenzhou +3 unplug +2
-expect hdmi-no-early-click "$noAuto" hisense hotplug coexist shenzhou +3 unplug +2 keep toggle huawei
-expect hdmi-created '核验中 owned=34 created=1 dropped=0 restore=0' hisense hotplug coexist shenzhou +3 unplug +3
-expect hdmi-std "$autoStd" hisense hotplug coexist shenzhou +3 unplug +4
-expect hdmi-empty "$autoStd" hisense hotplug coexist shenzhou +3 empty +4
-expect hdmi-still-on "$autoStd" hisense hotplug coexist shenzhou +3 unplug +900
-expect hdmi-no-persist 'hotplug=1 takeover=0' hisense hotplug coexist shenzhou +3 unplug +4 reopen +90
-expect hdmi-reopen-idle "$gone" hisense hotplug coexist shenzhou +3 unplug +4 reopen +90
-expect hdmi-large "$autoBig" hisense hotplug coexist shenzhou-900 +4 keep unplug +4
-expect hdmi-big-no-write 'writes=1 undos=0 mode=0' hisense hotplug coexist shenzhou-900 +4 keep unplug +4 hisense +3
-expect hdmi-back-standard "$tvDirect" hisense hotplug coexist shenzhou-900 +4 keep unplug +4 hisense +3
-expect hdmi-big-natural "$autoBig" tv900 hotplug coexist shenzhou-900 +3 unplug +4
-expect hdmi-large-replug '直用主屏 owned=0 created=1 dropped=1 restore=0 profile=shenzhou-900' hisense hotplug coexist shenzhou +3 unplug +4 tv900 +3
-expect hdmi-no-trial-auto "$idle" hisense hotplug coexist shenzhou-900 +4 unplug +60
-expect hdmi-no-modecheck-auto "$idle" hisense hotplug coexist shenzhou-900 +3 unplug +60
+expect hdmi-standby-after-reopen "$gone" hisense hotplug coexist shenzhou +3 reopen +90
+expect hdmi-88 '海信已离线，继续使用神舟虚拟主屏' $sz unplug
+expect hdmi-detach "$autoStd" $sz unplug +4
+expect hdmi-detach-empty "$autoStd" $sz empty +4
+expect hdmi-still-on "$autoStd" $sz unplug +900
+expect hdmi-no-persist 'hotplug=1 takeover=0' $sz unplug +4 reopen +90
+expect hdmi-reopen-idle "$gone" $sz unplug +4 reopen +90
+expect hdmi-large "$autoBig" $sz900 unplug +4
+expect hdmi-big-no-write 'writes=0 undos=0 mode=0' $sz900 unplug +4 hisense +3
+expect hdmi-back-standard "$tvCompanionBig" $sz900 unplug +4 hisense +3
+expect hdmi-big-natural "$autoBig" tv900 hotplug coexist shenzhou-900 +3 +3 keep unplug +4
+expect hdmi-large-replug "$tvCompanion" $sz unplug +4 tv900 +3
 expect hdmi-no-arming "$idle" hisense hotplug coexist shenzhou +2 unplug +60
-expect hdmi-no-manual-retry "$idle" hisense hotplug coexist shenzhou +3 stop unplug +50
-expect hdmi-stopped "$idle" hisense hotplug coexist shenzhou +3 unplug +2 stop +60 hisense +5 unplug +30
-expect hdmi-off-wait "$idle" hisense hotplug coexist shenzhou +3 unplug +2 hotplug +50
-expect hdmi-off-check "$gone" hisense hotplug coexist shenzhou +3 unplug +3 hotplug +60
-expect hdmi-off-live-keeps "$autoStd" hisense hotplug coexist shenzhou +3 unplug +4 hotplug +60
-expect hdmi-off-live-guard "$gone" hisense hotplug coexist shenzhou +3 unplug +4 hotplug hisense +12
-expect hdmi-stop-wait-return "$gone" hisense hotplug coexist shenzhou +3 unplug +4 hisense +1 stop +60
-expect hdmi-rapid-return '直用主屏 owned=0 created=0 dropped=0 restore=0 profile=shenzhou host=3' hisense hotplug coexist shenzhou +3 unplug +2 hisense +3
-expect hdmi-bounce "$noAuto" hisense hotplug coexist shenzhou +3 unplug +2 hisense +1 unplug +2
-expect hdmi-restart-clock "$noAuto" hisense hotplug coexist shenzhou +3 empty +2 unplug +2
-expect hdmi-fixed-deadline "$idle" hisense hotplug coexist shenzhou +3 unplug +2 empty +2 unplug +2 empty +2 unplug +2 empty +60
-expect hdmi-back-check "$tvDirect" hisense hotplug coexist shenzhou +3 unplug +3 hisense +3
-expect hdmi-back-one "$tvDirect" hisense hotplug coexist shenzhou +3 unplug +4 hisense +3
-expect hdmi-back-reordered "$tvDirect" hisense hotplug coexist shenzhou +3 unplug +4 reverse hisense +3
-expect hdmi-back-mirror "$tvDirect" hisense hotplug coexist shenzhou +3 unplug +4 pair hisense +3
-expect hdmi-replug-number 'profile=shenzhou host=9 online=1' hisense hotplug coexist shenzhou +3 unplug +4 tv4k +3
-expect hdmi-fast-number 'profile=shenzhou host=10 online=1' hisense hotplug coexist shenzhou +3 newid +3
-expect hdmi-lag '等待海信接管 owned=0 created=1 dropped=1' hisense hotplug coexist shenzhou +3 unplug +4 lag hisense +5
-expect hdmi-lag-hold '等待海信接管 owned=0 created=1 dropped=1' hisense hotplug coexist shenzhou +3 unplug +4 lag hisense +5 retired +2
-expect hdmi-lag-release "$tvDirect" hisense hotplug coexist shenzhou +3 unplug +4 lag hisense +5 retired +3
-expect hdmi-lag-stop "$gone" hisense hotplug coexist shenzhou +3 unplug +4 lag hisense +10 retired +10
-expect hdmi-resettle "$tvDirect" hisense hotplug coexist shenzhou +3 unplug +4 hisense host30 +2 host60 +3
-expect hdmi-more '直用主屏 owned=0 created=3 dropped=3 restore=0 profile=shenzhou host=3' hisense hotplug coexist shenzhou +3 unplug +4 hisense +3 unplug +4 hisense +3 unplug +4 hisense +3
-expect hdmi-change-profile '直用主屏 owned=0 created=2 dropped=2 restore=0 profile=shenzhou host=3' hisense hotplug coexist shenzhou +3 unplug +4 shenzhou-900 +1 keep hisense +3
-expect hdmi-cold-start "$tvDirect" unplug hotplug shenzhou +1 keep hisense +3
+expect hdmi-no-manual-retry "$gone" hisense hotplug coexist shenzhou +3 stop unplug +50
+expect hdmi-stopped "$gone" $sz unplug +2 stop +60 hisense +5 unplug +30
+expect hdmi-off-wait "$autoStd" hisense hotplug coexist shenzhou +3 +3 keep unplug +2 hotplug +50
+expect hdmi-off-live-keeps "$autoStd" $sz unplug +4 hotplug +60
+expect hdmi-off-live-guard "$gone" $sz unplug +4 hotplug hisense +12
+expect hdmi-stop-wait-return "$gone" $sz unplug +4 hisense +1 stop +60
+expect hdmi-rapid-return '待确认 owned=34' hisense hotplug coexist shenzhou +3 unplug +2 hisense +3
+expect hdmi-bounce "$gone" hisense hotplug coexist shenzhou +3 unplug +2 hisense +1 unplug +2
+expect hdmi-back-one "$tvCompanion" $sz unplug +4 hisense +3
+expect hdmi-back-reordered "$tvCompanion" $sz unplug +4 reverse hisense +3
+expect hdmi-back-mirror "$tvCompanion" $sz unplug +4 pair hisense +3
+expect hdmi-replug-number 'profile=shenzhou host=9 online=2' $sz unplug +4 tv4k +3
+expect hdmi-lag "$tvCompanion" $sz unplug +4 lag hisense +5
+expect hdmi-lag-hold "$tvCompanion" $sz unplug +4 lag hisense +5 retired +2
+expect hdmi-lag-release "$tvCompanion" $sz unplug +4 lag hisense +5 retired +3
+expect hdmi-lag-stop "$tvCompanion" $sz unplug +4 lag hisense +10 retired +10
+expect hdmi-resettle "$tvCompanion" $sz unplug +4 hisense host30 +2 host60 +3
+expect hdmi-more "$tvCompanion" $sz unplug +4 hisense +3 unplug +4 hisense +3 unplug +4 hisense +3
+expect hdmi-change-profile 'profile=shenzhou-900 host=3 online=2' $sz unplug +4 shenzhou-900 +1 keep hisense +3
+expect hdmi-cold-start "$tvCompanion" unplug hotplug shenzhou +1 keep hisense +3
 expect hdmi-headless-needs-keep "$gone" unplug hotplug shenzhou +1 hisense +10
-expect hdmi-restore-off "$tvDirect" unplug hotplug shenzhou +1 keep toggle hisense +3
+expect hdmi-restore-off "$tvCompanion" unplug hotplug shenzhou +1 keep toggle hisense +3
 expect hdmi-restore-failure '待机 owned=0 created=1 dropped=1 restore=1' unplug hotplug shenzhou +1 keep toggle nosave hisense +20
-expect hdmi-not-other "$idle" other4k hotplug coexist shenzhou +3 unplug +90
-expect hdmi-other-screen "$gone" hisense hotplug coexist shenzhou +3 unplug +4 other4k +90
-expect hdmi-change-serial "$gone" hisense hotplug coexist shenzhou +3 unplug +4 replace hisense +30
-expect hdmi-fail-once "$gone" hisense hotplug coexist shenzhou +3 fail unplug +90 empty +90
-expect hdmi-fail-note 'HDMI 接管' hisense hotplug coexist shenzhou +3 fail unplug +90 diagnostic
-for event in wrong slow zero mirror lost; do
-    expect "hdmi-check-$event" "$gone" hisense hotplug coexist shenzhou +3 "$event" unplug +60
+expect hdmi-shenzhou-mirror '已保留同屏' unplug hotplug layout-mirror shenzhou +1 keep hisense +3
+expect hdmi-shenzhou-main '主屏  1920×1080' unplug hotplug shenzhou +1 keep hisense +3
+expect hdmi-not-other "$directOther" other4k hotplug coexist shenzhou +3
+expect hdmi-other-screen "$gone" $sz unplug +4 other4k +90
+expect hdmi-change-serial "$gone" $sz unplug +4 replace hisense +30
+expect hdmi-fail-once "$gone" hisense hotplug coexist fail shenzhou +3 +60
+expect hdmi-direct-create "$tvCompanion" hisense coexist shenzhou +3 +3 keep
+for event in host30 hostzero host1x takeover; do
+    expect "hdmi-back-side-$event" "$tvCompanion" $sz unplug +4 hisense "$event" +60
 done
-for event in extra badscan foreign other4k; do
-    expect "hdmi-abort-$event" "$idle" hisense hotplug coexist shenzhou +3 unplug +1 "$event" +90
-done
-for event in host30 hostzero host1x hostmirror inactive takeover extra badscan replace; do
-    expect "hdmi-back-abort-$event" "$gone" hisense hotplug coexist shenzhou +3 unplug +4 hisense "$event" +60
+for event in hostmirror inactive extra badscan replace; do
+    expect "hdmi-back-abort-$event" "$gone" $sz unplug +4 hisense "$event" +60
 done
 # v0.11.0: Huawei #106 and iPad already exist when HISENSE #3 goes away.
 # Keep the original object. Only a confirmed session can re-arm on TV return.
@@ -461,10 +427,91 @@ for device in ipad ipad-900 huawei huawei-1064; do
     expect "tablet-reselect-$device" "待确认 owned=$did created=2 dropped=1 restore=0 profile=$device host=3 online=2" unplug hotplug "$device" +1 keep hisense +3 pair "$device" +1
     expect "tablet-no-stale-$device" "$gone" hisense hotplug coexist pair "$device" +1 keep unplug hisense +3 reopen unplug +60
 done
-for fault in wrong slow zero mirror; do
+for fault in wrong slow zero; do
     expect "tablet-mode-$fault" "$gone" hisense hotplug coexist pair huawei +1 keep "$fault" unplug +9
     expect "tablet-transient-$fault" "$live profile=huawei host=0 online=1" hisense hotplug coexist pair huawei +1 keep "$fault" unplug +2 ok +5
 done
+# Extend layout: a lone virtual mirror flag is a hard stop (no longer cleared by systemPair).
+expect tablet-mode-mirror "$gone" hisense hotplug coexist pair huawei +1 keep mirror unplug +9
+expect tablet-transient-mirror "$gone" hisense hotplug coexist pair huawei +1 keep mirror unplug +2 ok +5
+# Hisense layout requests: default extend undoes OS pair once; layout-mirror keeps 同屏.
+expect layout-extend-from-pair '已保留扩展屏' hisense coexist pair huawei +1 keep
+expect layout-extend-count 'layouts=1 undolayouts=1' hisense coexist pair huawei +1 keep stop
+expect layout-already-extend 'layouts=0 undolayouts=0 wantMirror=0' hisense coexist huawei +1 keep stop
+# Leaving Shenzhou virtual-main extend must undo before a tablet profile; stay extend (not mirror).
+expect layout-shenzhou-to-huawei 'wantMirror=0' hisense coexist shenzhou +3 +3 keep huawei +4 keep
+expect layout-shenzhou-to-huawei-extend '已保留扩展屏' hisense coexist shenzhou +3 +3 keep huawei +4 keep
+expect layout-shenzhou-to-ipad '已保留扩展屏' hisense coexist shenzhou +3 +3 keep ipad +4 keep
+expect layout-shenzhou-to-huawei-undo 'undolayouts=1' hisense coexist shenzhou +3 +3 keep huawei +1
+# Changing layout while LIVE must re-request once, not just flip wantMirror and fail.
+expect layout-live-to-mirror '已保留同屏' hisense coexist shenzhou +3 +3 keep layout-mirror +3 keep
+expect layout-live-back-extend '已保留扩展屏' hisense coexist shenzhou +3 +3 keep layout-mirror +3 keep layout-extend +3 keep
+expect layout-mirror-keep '已保留同屏' hisense coexist layout-mirror pair huawei +1 keep
+expect layout-mirror-count 'layouts=0 undolayouts=0 wantMirror=1 layout=0' hisense coexist layout-mirror pair huawei +1 keep
+expect layout-request-mirror 'layouts=1 undolayouts=0 wantMirror=1 layout=1' hisense coexist layout-mirror huawei +1
+expect layout-fail "$gone" hisense coexist layoutfail pair huawei +1
+expect layout-fail-diag '模拟系统拒绝同屏或扩展布局' hisense coexist layoutfail pair huawei +1 diagnostic
+expect layout-fail-no-write 'layouts=0 undolayouts=0' hisense coexist layoutfail pair huawei +1
+expect layout-retry-manual 'layouts=1 undolayouts=1' hisense coexist layoutfail pair huawei +1 ok hisense pair huawei +1 keep stop
+# Startup restore & live layout-mirror regressions on Hisense.
+expect layout-restore-shenzhou-main 'restore=1 profile=shenzhou host=3 online=2 | 已保留扩展屏（虚拟主屏，海信为副屏） | #34 主屏' \
+    hisense coexist shenzhou +4 keep toggle reopen +19
+expect layout-restore-shenzhou-900-main 'restore=1 profile=shenzhou-900 host=3 online=2 | 已保留扩展屏（虚拟主屏，海信为副屏） | #35 主屏' \
+    hisense coexist shenzhou-900 +4 keep toggle reopen +19
+expect layout-restore-mirror-huawei 'restore=1 profile=huawei host=3 online=2 | 已保留同屏' \
+    hisense coexist layout-mirror huawei +1 keep toggle reopen +16
+expect layout-restore-mirror-flag 'wantMirror=1' \
+    hisense coexist layout-mirror huawei +1 keep toggle reopen +16
+expect layout-restore-mirror-shenzhou 'restore=1 profile=shenzhou host=3 online=2 | 已保留同屏' \
+    hisense coexist layout-mirror shenzhou +4 keep toggle reopen +19
+expect layout-restore-mirror-shenzhou-flag 'wantMirror=1' \
+    hisense coexist layout-mirror shenzhou +4 keep toggle reopen +19
+expect layout-restore-extend-from-pair 'restore=1 profile=huawei host=3 online=2 | 已保留扩展屏' \
+    hisense coexist huawei +1 keep toggle reopen hisense pair +16
+expect layout-restore-extend-from-pair-count 'layouts=1 undolayouts=0 wantMirror=0 layout=1' \
+    hisense coexist huawei +1 keep toggle reopen hisense pair +16
+expect layout-live-mirror-trial-disarms '待确认 owned=32 created=1 dropped=0 restore=0' \
+    hisense coexist huawei +1 keep toggle layout-mirror
+expect layout-live-mirror-keep-rearms '保持中 owned=32 created=1 dropped=0 restore=1 profile=huawei host=3 online=2 | 已保留同屏' \
+    hisense coexist huawei +1 keep toggle layout-mirror keep
+expect layout-live-mirror-reopen 'restore=1 profile=huawei host=3 online=2 | 已保留同屏' \
+    hisense coexist huawei +1 keep toggle layout-mirror keep reopen +16
+expect layout-live-mirror-reopen-flag 'wantMirror=1' \
+    hisense coexist huawei +1 keep toggle layout-mirror keep reopen +16
+expect layout-live-mirror-timeout "$gone" \
+    hisense coexist huawei +1 keep toggle layout-mirror +46
+expect layout-live-mirror-unconfirmed-reopen "$gone" \
+    hisense coexist huawei +1 keep toggle layout-mirror reopen +60
+expect layout-live-mirror-nosave '保持中 owned=32 created=1 dropped=0 restore=1' \
+    hisense coexist huawei +1 keep toggle nosave layout-mirror
+expect layout-live-mirror-nosave-extend 'restore=1 profile=huawei host=3 online=2 | 已保留扩展屏' \
+    hisense coexist huawei +1 keep toggle nosave layout-mirror +1
+expect layout-live-mirror-nosave-flag 'layouts=0 undolayouts=0 wantMirror=0' \
+    hisense coexist huawei +1 keep toggle nosave layout-mirror +1
+expect layout-trial-expired-click "$gone" \
+    hisense coexist huawei +46 layout-mirror
+expect layout-tv-only-mirror-shenzhou '保持中 owned=34 created=2 dropped=1 restore=0 profile=shenzhou host=3 online=2 | 已保留同屏' \
+    unplug hotplug huawei +1 keep hisense +3 layout-mirror shenzhou +4 keep
+expect layout-help-hotplug-shenzhou '保持中 owned=34' \
+    hisense hotplug coexist shenzhou +4 keep unplug +4 hisense +3
+# Layout switch after automatic startup restore reaches LIVE.
+expect layout-auto-restore-to-mirror 'restore=1 profile=huawei host=3 online=2 | 已保留同屏' \
+    hisense coexist huawei +1 keep toggle reopen +16 layout-mirror +1 keep
+expect layout-auto-restore-to-mirror-flag 'wantMirror=1' \
+    hisense coexist huawei +1 keep toggle reopen +16 layout-mirror +1 keep
+expect layout-auto-restore-to-extend 'restore=1 profile=huawei host=3 online=2 | 已保留扩展屏' \
+    hisense coexist layout-mirror huawei +1 keep toggle reopen +16 layout-extend +1 keep
+expect layout-auto-restore-to-extend-flag 'wantMirror=0' \
+    hisense coexist layout-mirror huawei +1 keep toggle reopen +16 layout-extend +1 keep
+expect layout-auto-restore-shenzhou-to-mirror 'restore=1 profile=shenzhou host=3 online=2 | 已保留同屏' \
+    hisense coexist shenzhou +4 keep toggle reopen +19 layout-mirror +1 keep
+# Headless/unplugged Shenzhou-900 reconnects to OS-mirrored Hisense, then switches to Huawei.
+expect hdmi-cold-900-pair-to-huawei '保持中 owned=32' \
+    unplug hotplug shenzhou-900 +1 keep pair hisense +3 huawei +4 keep
+expect hdmi-unplug-900-pair-to-huawei '保持中 owned=32' \
+    hisense hotplug coexist shenzhou +4 keep unplug +4 shenzhou-900 +1 keep pair hisense +3 huawei +4 keep
+expect hdmi-cold-mirror-900-pair-to-huawei '保持中 owned=32 created=2 dropped=1 restore=0 profile=huawei host=3 online=2 | 已保留同屏' \
+    unplug hotplug layout-mirror shenzhou-900 +1 keep pair hisense +3 huawei +4 keep
 for fault in extra badscan other4k replace; do
     expect "tablet-back-abort-$fault" "$gone" hisense hotplug coexist pair huawei +1 keep unplug +2 "$fault" +15 hisense +30
 done
@@ -478,7 +525,7 @@ expect tablet-lag "等待海信接管 owned=0 created=1 dropped=1" hisense hotpl
 expect tablet-retired "直用海信 owned=0 created=1 dropped=1" hisense hotplug coexist pair huawei +1 keep unplug +3 lag hisense +5 retired +3
 expect tablet-lag-abort "$gone" hisense hotplug coexist pair huawei +1 keep unplug +3 lag hisense +11 retired +3 unplug +50
 expect tablet-change "直用海信 owned=0 created=2 dropped=2 restore=0 profile=ipad host=3" hisense hotplug coexist pair huawei +1 keep unplug +3 ipad +1 keep hisense +3
-expect tablet-switch "直用主屏 owned=0 created=1 dropped=1 restore=0 profile=shenzhou host=3" hisense hotplug coexist pair huawei +1 keep unplug +3 hisense +3 shenzhou +3
+expect tablet-switch '核验中 owned=34 created=2 dropped=1 restore=0 profile=shenzhou host=3' hisense hotplug coexist pair huawei +1 keep unplug +3 hisense +3 shenzhou +3
 expect tablet-switch-large "直用海信 owned=0 created=1 dropped=1 restore=0 profile=huawei host=3" hisense hotplug coexist pair huawei +1 keep unplug +3 tv900 +3
 expect tablet-switch-large-size "1600×900  /  3200×1800 px" hisense hotplug coexist pair huawei +1 keep unplug +3 tv900 +3
 expect tablet-switch-native "1920×1080  /  1920×1080 px" hisense hotplug coexist pair huawei +1 keep unplug +3 hisense host1x +4

@@ -113,6 +113,14 @@ bool exactRate(Screen s) { return s.hz >= HZ - 0.1 && s.hz <= HZ + 0.1; }
 static bool shenzhou(ProfileID id) {
     return id == PROFILE_SHENZHOU || id == PROFILE_SHENZHOU_900;
 }
+bool canChooseLayout(const Mini *m) {
+    if (m->phase == IDLE || m->phase == TV_ONLY) return m->host.hisense || m->hotplug;
+    if (m->owned && m->host.hisense && !m->automatic && !m->takeover &&
+        (m->phase == CHECKING || m->phase == TRIAL || m->phase == LIVE))
+        return true;
+    // Headless Shenzhou waiting for HDMI: allow choosing before the TV returns.
+    return m->phase == LIVE && shenzhou(m->profile) && m->owned && !m->host.vendor && m->hotplug;
+}
 static bool useOriginal(Screen host, ProfileID id) {
     return host.vendor && shenzhou(id) && exactSize(host, id) && exactRate(host);
 }
@@ -120,6 +128,11 @@ static bool useOriginal(Screen host, ProfileID id) {
 bool directOnly(Screen host, ProfileID id) {
     return host.vendor && shenzhou(id) && (host.hisense ||
            (host.pw == 3840 && host.ph == 2160) || (host.pw == 3200 && host.ph == 1800));
+}
+// Hisense + Shenzhou: create the virtual main desktop and lay the TV out as
+// side/mirror. Requires the public layout backend; otherwise keep DIRECT/mode.
+static bool virtualCompanion(Screen host, ProfileID id, bool hasLayout) {
+    return host.hisense && shenzhou(id) && hasLayout;
 }
 static bool safeRate(Screen host, ProfileID id) {
     return !directOnly(host, id) || exactRate(host);
@@ -165,8 +178,10 @@ bool canSubmit(const Snapshot *v, Screen original, ProfileID id) {
     if ((unsigned)id >= PROFILE_COUNT || !canCreate(v, original)) return false;
     if (!original.vendor) return true;
     Screen current = v->list[0];
-    return !current.mirrorOf && sameMode(current, original) &&
-           !directOnly(original, id) && !directOnly(current, id) &&
+    if (current.mirrorOf || !sameMode(current, original)) return false;
+    // Layout-capable Hisense may host a Shenzhou virtual main display.
+    if (original.hisense && shenzhou(id)) return true;
+    return !directOnly(original, id) && !directOnly(current, id) &&
            !useOriginal(original, id) && !useOriginal(current, id);
 }
 const char *phaseName(Phase p) {
@@ -200,6 +215,11 @@ static const char *undoMode(Mini *m, bool immediate) {
     m->change = (ModeChange){0};
     return error;
 }
+static void undoLayoutIfNeeded(Mini *m, uint32_t display) {
+    if (!m->layoutApplied) return;
+    if (m->io.undoLayout && display) m->io.undoLayout(m->host, display);
+    m->layoutApplied = false;
+}
 static void reset(Mini *m, const char *why, bool forget) {
     bool changed = m->change.saved != NULL;
     const char *error = undoMode(m, false);
@@ -212,6 +232,7 @@ static void reset(Mini *m, const char *why, bool forget) {
                      used ? " | " : "", error ? error : "已恢复原主屏分辨率");
         }
     }
+    undoLayoutIfNeeded(m, m->owned);
     if (m->owned) m->io.drop();
     m->owned = 0;
     m->retiring = 0;
@@ -309,20 +330,23 @@ static void startReady(Mini *m, double now) {
             return;
         }
         Screen current = m->view.list[0];
-        if (useOriginal(current, id)) {
-            m->host = current;
-            m->mirrored = m->automatic = m->resumeRestore = false;
-            m->phase = DIRECT;
-            m->note = "原主屏已符合目标 HiDPI，直接使用，无需保留";
-            return;
-        }
-        if (useOriginal(m->host, id)) {
-            failed(m, "原主屏刷新率已偏离目标，已取消");
-            return;
-        }
-        if (directOnly(m->host, id) || directOnly(current, id)) {
-            startMode(m, now);
-            return;
+        bool companion = virtualCompanion(m->host, id, m->io.setLayout != NULL);
+        if (!companion) {
+            if (useOriginal(current, id)) {
+                m->host = current;
+                m->mirrored = m->automatic = m->resumeRestore = false;
+                m->phase = DIRECT;
+                m->note = "原主屏已符合目标 HiDPI，直接使用，无需保留";
+                return;
+            }
+            if (useOriginal(m->host, id)) {
+                failed(m, "原主屏刷新率已偏离目标，已取消");
+                return;
+            }
+            if (directOnly(m->host, id) || directOnly(current, id)) {
+                startMode(m, now);
+                return;
+            }
         }
     }
     if (!canSubmit(&m->view, m->host, id)) {
@@ -397,8 +421,11 @@ static void begin(Mini *m, ProfileID id, bool automatic, double now) {
                "屏幕在线或状态不明，未创建");
         return;
     }
-    // Never replace the pre-mirror baseline with a transitional TV mode.
-    if (m->host.vendor && !switching && (!m->host.id || !shenzhou(id)))
+    // Never replace the pre-mirror baseline with a transitional TV mode,
+    // unless no unmirrored active baseline was ever recorded.
+    bool hostUnset = m->host.mirror || m->host.mirrorOf || !m->host.active ||
+                     !m->host.w || !m->host.hz;
+    if (m->host.vendor && (hostUnset || (!switching && (!m->host.id || !shenzhou(id)))))
         m->host = m->view.list[0];
     if (m->host.vendor && (switching || shenzhou(id))) {
         m->phase = STABILIZING;
@@ -424,7 +451,8 @@ static void advanceSwitch(Mini *m, double now) {
         Screen s = m->view.list[i];
         if (s.id == m->retiring && !oldOnline && (!s.mirror || retiringPair)) oldOnline = true;
         else if (m->host.vendor && !hostOnline && sameHost(s, m->host) &&
-                 (retiringPair || hostCandidate(s))) hostOnline = true;
+                 (retiringPair || (m->host.hisense && s.active && !s.mirror) || hostCandidate(s)))
+            hostOnline = true;
         else if (m->host.vendor || !placeholder(s)) {
             failed(m, "检测到其他屏幕或镜像，已取消切换");
             return;
@@ -434,13 +462,15 @@ static void advanceSwitch(Mini *m, double now) {
         failed(m, "原主屏已离线，已取消切换");
         return;
     }
-    if (oldOnline || (retiringPair && !canCreate(&m->view, m->host))) return;
+    if (oldOnline || !canCreate(&m->view, m->host)) return;
     begin(m, m->profile, false, now);
 }
 static const char *liveNote(const Mini *m, bool verified) {
     if (m->mirrored) return "已保留同屏，原屏和虚拟屏显示同一桌面";
     if (!verified) return "已保留，刷新率未知";
-    return m->host.vendor ? "已保留扩展屏，可在远程工具中选择 Mini32" : "本屏已核验";
+    if (!m->host.vendor) return "本屏已核验";
+    return ownedScreen(m).main ? "已保留扩展屏（虚拟主屏，海信为副屏）" :
+                                 "已保留扩展屏，可在远程工具中选择 Mini32";
 }
 static void keepScreen(Mini *m) {
     bool verified = exactRate(ownedScreen(m));
@@ -451,6 +481,7 @@ static void keepScreen(Mini *m) {
     m->note = m->takeover ? "HDMI 已断开，虚拟屏已接管" : liveNote(m, verified);
     m->takeover = false;
     if (verified && (m->automatic || m->resumeRestore)) save(m, true);
+    m->automatic = false;
     m->resumeRestore = false;
 }
 static const char *modeProblem(const Mini *m, Screen own) {
@@ -476,6 +507,29 @@ static bool systemPair(const Mini *m, Screen own, Screen host) {
            host.mirror && !host.main &&
            (host.mirrorOf == own.id || (!host.mirrorOf && !host.active));
 }
+static bool systemExtend(const Mini *m, Screen own, Screen host) {
+    return m->host.vendor && m->host.id && m->view.ok && m->view.n == 2 &&
+           own.id && host.id && sameHost(host, m->host) &&
+           host.main && host.active && !host.mirror && !host.mirrorOf &&
+           own.active && !own.main && !own.mirror && !own.mirrorOf;
+}
+// Shenzhou companion layout: virtual display stays the independent main screen.
+static bool systemExtendVirtualMain(const Mini *m, Screen own, Screen host) {
+    return m->host.vendor && m->host.id && m->view.ok && m->view.n == 2 &&
+           own.id && host.id && sameHost(host, m->host) &&
+           own.main && own.active && !own.mirror && !own.mirrorOf &&
+           host.active && !host.main && !host.mirror && !host.mirrorOf;
+}
+static bool layoutVirtualMain(const Mini *m) {
+    return shenzhou(m->profile);
+}
+static bool layoutMatches(const Mini *m, Screen own, Screen host, bool pair) {
+    if (m->wantMirror) return pair;
+    return layoutVirtualMain(m) ? systemExtendVirtualMain(m, own, host) : systemExtend(m, own, host);
+}
+static bool enforceLayout(const Mini *m) {
+    return m->host.hisense && !m->takeover && m->io.setLayout != NULL;
+}
 static const char *trialNote(const Mini *m, Screen own) {
     if (m->mirrored) return "系统已镜像，两边显示同一桌面。画面正常请点「保留同屏」";
     return own.hz ? "画面正常请点「保留当前虚拟屏」，超时自动释放" :
@@ -487,7 +541,15 @@ static void check(Mini *m, double now) {
     Screen host = {0};
     bool hostOnline = false, ownOnline = false;
     const char *transition = NULL;
-    bool pair = false;
+    bool pair = false, wanted = false;
+    bool triedLayout = false;
+rescan:
+    own = ownedScreen(m);
+    host = (Screen){0};
+    hostOnline = ownOnline = false;
+    transition = NULL;
+    pair = wanted = false;
+    v = &m->view;
     if (v->ok) {
         // Only the expected display IDs can take part in settling.
         // Foreign IDs, duplicate IDs and identity changes remain hard stops.
@@ -512,13 +574,40 @@ static void check(Mini *m, double now) {
                 return;
             }
         }
+        if (m->host.vendor && hostOnline && sameHost(host, m->host) &&
+            !host.mirror && !host.mirrorOf && host.active &&
+            host.w && host.h && host.pw && host.ph && host.hz > 0 &&
+            (m->host.mirror || m->host.mirrorOf || !m->host.active || !m->host.w || !m->host.hz)) {
+            m->host = host;
+            if (m->linkedTV.vendor) m->linkedTV = host;
+        }
         if (m->host.vendor && !hostOnline) transition = "原主屏已离线，已停止";
         else if (m->host.vendor && own.main && !transition)
             transition = "虚拟屏成为主屏，已停止";
         pair = systemPair(m, own, host);
         if (pair) transition = NULL;
+        if (enforceLayout(m) && ownOnline && hostOnline) {
+            wanted = layoutMatches(m, own, host, pair);
+            if (wanted) transition = NULL;
+            else if (m->phase == CHECKING && !m->layoutApplied && !triedLayout) {
+                const char *error = m->io.setLayout(m->host, m->owned, m->wantMirror,
+                                                    layoutVirtualMain(m));
+                triedLayout = true;
+                if (error) {
+                    failed(m, error);
+                    return;
+                }
+                m->layoutApplied = true;
+                if (m->settleUntil < now + SETTLE_SEC) m->settleUntil = now + SETTLE_SEC;
+                m->note = m->wantMirror ? "已请求同屏，正在核验" : "已请求扩展，正在核验";
+                m->view = m->io.scan();
+                goto rescan;
+            } else if (!wanted && transition == NULL)
+                transition = m->wantMirror ? "未能形成目标同屏布局，已停止" :
+                                             "未能形成目标扩展布局，已停止";
+        }
         if (transition) {
-            if (m->host.vendor && !m->automatic && now < m->settleUntil &&
+            if (m->host.vendor && (!m->automatic || m->layoutApplied) && now < m->settleUntil &&
                 (m->phase == CHECKING || m->phase == TRIAL)) {
                 // No configuration writes or retries while the host settles.
                 m->note = "正在等待系统完成屏幕重排";
@@ -529,7 +618,9 @@ static void check(Mini *m, double now) {
             return;
         }
     }
-    bool topology = v->ok && (m->host.vendor ? (v->n == 2 && hostOnline && (pair || !own.main)) :
+    bool topology = v->ok && (m->host.vendor ? (v->n == 2 && hostOnline &&
+        (enforceLayout(m) ? layoutMatches(m, own, host, pair)
+                          : (pair || !own.main))) :
                                               (v->n == 1 && own.main));
     if (topology && pair != m->mirrored) {
         if (m->phase == LIVE || m->automatic) {
@@ -558,7 +649,9 @@ static void check(Mini *m, double now) {
                 m->note = trialNote(m, own);
             }
         } else if (now >= m->deadline) {
-            failed(m, modeProblem(m, own));
+            failed(m, enforceLayout(m) && !topology ?
+                   (m->wantMirror ? "未能形成目标同屏布局，已停止" : "未能形成目标扩展布局，已停止") :
+                   modeProblem(m, own));
         }
         return;
     }
@@ -580,6 +673,36 @@ static void check(Mini *m, double now) {
             }
         } else m->note = trialNote(m, own);
     }
+}
+// Menu change of 同屏/扩展. IDLE/TV_ONLY/headless Shenzhou only stores the
+// preference; an active Hisense session may rewrite layout once (not a failure retry loop).
+void chooseLayout(Mini *m, bool mirror, double now) {
+    if (!canChooseLayout(m) || m->wantMirror == mirror) return;
+    if (!m->owned || !m->host.hisense || !m->io.setLayout) {
+        m->wantMirror = mirror;
+        return;
+    }
+    uint32_t previousHost = m->host.id;
+    act(m, TICK, now);
+    if (!canChooseLayout(m) || m->wantMirror == mirror || !m->owned ||
+        !m->host.hisense || previousHost != m->host.id) return;
+    if (m->phase != CHECKING && m->phase != TRIAL && m->phase != LIVE) return;
+    bool resume = m->restore || m->resumeRestore;
+    if (!save(m, false)) return;
+    m->resumeRestore = resume;
+    m->automatic = false;
+    m->wantMirror = mirror;
+    undoLayoutIfNeeded(m, m->owned);
+    m->layoutApplied = false;
+    m->mirrored = false;
+    m->settleUntil = now + SETTLE_SEC;
+    m->problemSince = -1;
+    m->confirmed[m->profile][0] = m->confirmed[m->profile][1] = false;
+    m->phase = CHECKING;
+    m->deadline = now + CHECK_SEC;
+    m->note = mirror ? "已改选同屏，正在请求布局" : "已改选扩展，正在请求布局";
+    m->view = m->io.scan();
+    check(m, now);
 }
 // A cable reconnect can receive a different CoreGraphics ID. The previous
 // physical identity is only used for comparison, never to target a mode write.
@@ -701,6 +824,7 @@ static void beginCable(Mini *m, Screen tv, bool returning, double now) {
     memset(m->confirmed, 0, sizeof m->confirmed);
     if (m->owned) {
         m->retiring = m->owned;
+        undoLayoutIfNeeded(m, m->owned);
         m->owned = 0;
         m->io.drop();
         m->view = m->io.scan();
@@ -728,6 +852,8 @@ static void detachTV(Mini *m, double now) {
         return;
     }
     m->linkedTV = m->host;
+    // Undo while the virtual display still exists; backend no-ops if TV is gone.
+    undoLayoutIfNeeded(m, m->owned);
     m->host = (Screen){0};
     m->mirrored = m->automatic = m->resumeRestore = false;
     m->settleUntil = 0;
@@ -746,10 +872,36 @@ static bool cableEvent(Mini *m, double now) {
         pollCable(m, now);
         return true;
     }
-    if (!m->hotplug || !m->view.ok) return false;
+    if (!m->view.ok) return false;
     bool tablet = !shenzhou(m->profile);
     bool unconfirmed = m->phase == TRIAL ||
                        (m->phase == CHECKING && !m->automatic && !m->takeover);
+    // Shenzhou companion detach does not require the HDMI takeover preference.
+    if (shenzhou(m->profile) && m->owned && m->host.hisense && m->phase == LIVE &&
+        m->view.n == 1 && m->view.list[0].id == m->owned) {
+        Screen own = ownedScreen(m);
+        if (own.hisense || placeholder(own) || own.mirror || own.mirrorOf ||
+            !own.active || !own.main || !exactSize(own, m->profile) || !exactRate(own)) {
+            if (m->problemSince < 0) m->problemSince = now;
+            if (now - m->problemSince < SETTLE_SEC)
+                m->note = "海信已离线，正在复核神舟虚拟主屏";
+            else failed(m, "拔线后未确认神舟独立主屏，已停止");
+            return true;
+        }
+        if (!save(m, false)) {
+            failed(m, "无法清除启动恢复，已停止");
+            return true;
+        }
+        m->linkedTV = m->host;
+        undoLayoutIfNeeded(m, m->owned);
+        m->host = (Screen){0};
+        m->mirrored = m->automatic = m->resumeRestore = false;
+        m->settleUntil = 0;
+        m->problemSince = -1;
+        m->note = "海信已离线，继续使用神舟虚拟主屏";
+        return true;
+    }
+    if (!m->hotplug) return false;
     if (tablet && m->owned && m->host.hisense && (m->phase == LIVE || unconfirmed) &&
         m->view.n == 1 && m->view.list[0].id == m->owned) {
         detachTV(m, now);
@@ -784,6 +936,40 @@ static bool cableEvent(Mini *m, double now) {
     if (!tv.id) return false;
     if (unconfirmed) {
         reset(m, "海信已接回，已释放未确认的虚拟屏", true);
+        return true;
+    }
+    // Shenzhou stays the main virtual desktop; Hisense joins as mirror or side display.
+    if (shenzhou(m->profile) && m->owned &&
+        (m->phase == LIVE || (m->phase == CHECKING && m->takeover))) {
+        if (!save(m, false)) {
+            failed(m, "无法清除启动恢复，已停止");
+            return true;
+        }
+        Screen baseline = tv;
+        if ((tv.mirror || tv.mirrorOf || !tv.active || !tv.w || !tv.hz) &&
+            m->linkedTV.vendor && !m->linkedTV.mirror && !m->linkedTV.mirrorOf &&
+            m->linkedTV.active && m->linkedTV.w && m->linkedTV.hz > 0) {
+            Screen prev = m->linkedTV;
+            prev.id = tv.id;
+            if (sameHost(tv, prev)) baseline = prev;
+        }
+        m->linkedTV = baseline;
+        m->host = baseline;
+        m->layoutApplied = false;
+        m->takeover = false;
+        m->automatic = false;
+        m->resumeRestore = false;
+        // Headless virtual already verified or auto-kept by cable handoff.
+        m->confirmed[m->profile][m->wantMirror] = true;
+        m->settleUntil = now + SETTLE_SEC;
+        m->phase = CHECKING;
+        m->deadline = now + CHECK_SEC;
+        m->problemSince = -1;
+        m->diagnostic[0] = 0;
+        m->note = m->wantMirror ? "海信已接回，正在请求同屏（神舟主屏）" :
+                                   "海信已接回，正在请求扩展（神舟主屏）";
+        m->view = m->io.scan();
+        check(m, now);
         return true;
     }
     beginCable(m, tv, true, now);
@@ -830,6 +1016,7 @@ void selectProfile(Mini *m, ProfileID id, double now) {
     m->resumeRestore = resume;
     m->automatic = false;
     m->retiring = m->owned;
+    undoLayoutIfNeeded(m, m->owned);
     m->owned = 0;
     m->profile = id;
     m->phase = SWITCHING;
@@ -862,6 +1049,7 @@ void act(Mini *m, Event e, double now) {
         m->problemSince = -1;
         m->note = "待机，尚未创建";
         if (m->restore) {
+            if (m->host.vendor) m->wantMirror = m->mirrored;
             m->phase = COUNTDOWN;
             m->deadline = now + LOGIN_SEC;
             m->note = "可点「停止」取消本次及后续恢复";
@@ -904,7 +1092,7 @@ void act(Mini *m, Event e, double now) {
         if (e == COEXIST && canToggleCoexist(m)) {
             m->host = m->host.vendor ? (Screen){0} : m->view.list[0];
             m->note = !m->host.vendor ? "无头保护已开启" : m->host.hisense ?
-                      "海信已识别，神舟大字可临时切换分辨率，需确认" :
+                      "海信已识别，神舟将建虚拟主屏、海信为扩展/同屏" :
                       "请选择档位，神舟尺寸匹配时直接使用原主屏";
         } else if (e == TOGGLE && m->restore) save(m, false);
         return;

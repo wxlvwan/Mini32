@@ -10,7 +10,8 @@ static double externalRate = HZ;
 static bool autoCable, unpluggedTV, originalID;
 static bool tv4k, tv900, tvKnown, noMode, lowMode, slowMode;
 static bool rejectMode, wrongMode, undoFail, otherMode, switched;
-static unsigned writes, undos;
+static bool layoutFail, layoutHeld, virtualMainLayout;
+static unsigned writes, undos, layouts, undolayouts;
 static Screen previousMode;
 static Screen savedHost;
 static ProfileID current, saved = PROFILE_HUAWEI;
@@ -23,11 +24,13 @@ static Snapshot scan(void) {
     if ((held || lingering) && !lost) {
         const Profile *p = &profiles[current];
         unsigned scale = wrong ? 1 : SCALE;
-        v.list[v.n++] = (Screen){.id=displayID(), .active=true, .main=extra <= 1 || takeover,
+        bool ownMain = extra <= 1 || takeover || (layoutHeld && !pair && virtualMainLayout);
+        v.list[v.n++] = (Screen){.id=displayID(), .active=true, .main=ownMain,
             .mirror=mirror, .w=p->w, .h=p->h, .pw=p->w*scale, .ph=p->h*scale, .hz=rate};
     }
     if (extra > 1 || (extra == 1 && !held && !lingering))
-        v.list[v.n++] = (Screen){.id=newID ? 10 : 9, .active=!inactive, .main=!takeover,
+        v.list[v.n++] = (Screen){.id=newID ? 10 : 9, .active=!inactive,
+            .main=!(takeover || (layoutHeld && !pair && virtualMainLayout && (held || lingering))),
             .mirror=hostMirror, .serial=replaced ? 23 : 0,
             .vendor=extra == 1 ? 0x756e6b6e : 42,
             .model=extra == 1 ? 0x76697274 : (extra == 2 ? 123 : 0x76697274),
@@ -82,9 +85,32 @@ static uint32_t create(ProfileID id, Screen host, const char **error) {
 }
 static void drop(void) {
     if (!held) abort();
+    if (layoutHeld) abort(); // Must undoLayout before drop when a layout write is active.
     lingering = lag;
     held = false;
     drops++;
+}
+static const char *setLayout(Screen host, uint32_t owned, bool mirror, bool virtualMain) {
+    if (!held || owned != displayID() || !host.vendor || extra <= 1) abort();
+    Snapshot v = scan();
+    if (!v.ok || v.n != 2) abort();
+    if (layoutFail) return "模拟系统拒绝同屏或扩展布局";
+    layouts++;
+    pair = mirror;
+    virtualMainLayout = !mirror && virtualMain;
+    layoutHeld = true;
+    return NULL;
+}
+static const char *undoLayout(Screen host, uint32_t owned) {
+    (void)host;
+    (void)owned;
+    if (!layoutHeld) return NULL;
+    if (!held) abort();
+    undolayouts++;
+    layoutHeld = false;
+    pair = false;
+    virtualMainLayout = false;
+    return NULL;
 }
 static bool save(bool b, ProfileID id, Screen host, bool mirrored) {
     if (nosave) return false;
@@ -143,7 +169,8 @@ static const char *restoreMode(Screen host, const ModeChange *change, bool immed
     return NULL;
 }
 static Mini fresh(void) {
-    return (Mini){.io={scan,create,drop,save,changeMode,restoreMode,saveHotplug},.hotplug=autoCable,.restore=disk,.profile=saved,
+    return (Mini){.io={scan,create,drop,save,changeMode,restoreMode,saveHotplug,setLayout,undoLayout},
+                  .hotplug=autoCable,.restore=disk,.profile=saved,
                   .host=disk ? savedHost : (Screen){0},.mirrored=disk && savedPair};
 }
 static void show(Mini *m, int t, const char *arg) {
@@ -158,12 +185,15 @@ static void show(Mini *m, int t, const char *arg) {
     }
     printf(" | writes=%u undos=%u mode=%d", writes, undos, !!m->change.saved);
     printf(" hotplug=%d takeover=%d", m->hotplug, m->takeover);
+    printf(" layouts=%u undolayouts=%u wantMirror=%d layout=%d",
+           layouts, undolayouts, m->wantMirror, m->layoutApplied);
     putchar('\n');
     if (m->hotplug != autoCable || (m->takeover && (!m->hotplug || m->restore ||
         m->change.saved || m->automatic || m->resumeRestore || m->host.vendor))) abort();
     if (!!m->change.saved != switched || (switched && (held || lingering || disk || m->resumeRestore))) abort();
     if (!!m->owned != held || creates != drops + (unsigned)held || disk != m->restore) abort();
     if ((held && m->profile != current) || (disk && m->profile != saved)) abort();
+    if (!!layoutHeld != m->layoutApplied || layouts != undolayouts + (unsigned)layoutHeld) abort();
 }
 int simulate(int argc, char **argv) {
     Mini m = fresh();
@@ -197,6 +227,9 @@ int simulate(int argc, char **argv) {
         else if (!strcmp(s,"hostmirror")) hostMirror = true;
         else if (!strcmp(s,"inactive")) inactive = true;
         else if (!strcmp(s,"pair")) pair = true;
+        else if (!strcmp(s,"layout-mirror")) { chooseLayout(&m, true, t); show(&m, t, s); continue; }
+        else if (!strcmp(s,"layout-extend")) { chooseLayout(&m, false, t); show(&m, t, s); continue; }
+        else if (!strcmp(s,"layoutfail")) layoutFail = true;
         else if (!strcmp(s,"unlinked")) unlinked = true;
         else if (!strcmp(s,"badpeer")) badPeer = true;
         else if (!strcmp(s,"takeover")) takeover = true;
@@ -241,6 +274,7 @@ int simulate(int argc, char **argv) {
             unpluggedTV = originalID = false;
             tvKnown = tv4k = tv900 = otherMode = false;
             noMode = lowMode = slowMode = rejectMode = wrongMode = undoFail = false;
+            layoutFail = false;
             externalRate = HZ;
             rate = HZ;
             extra = !strcmp(s,"stable") ? 2 : 1;

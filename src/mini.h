@@ -53,6 +53,11 @@ typedef struct {
     // Consume the saved reference on every path, including unplug or timeout.
     const char *(*restoreMode)(Screen host, const ModeChange *change, bool immediate);
     bool (*saveHotplug)(bool enabled);
+    // Optional. Only for session-verified Hisense + this process's virtual display.
+    // virtualMain: Shenzhou keeps the virtual display as main; tablets keep Hisense as main.
+    // NULL means success. At most one successful write per ownership; undo before drop.
+    const char *(*setLayout)(Screen host, uint32_t owned, bool mirror, bool virtualMain);
+    const char *(*undoLayout)(Screen host, uint32_t owned);
 } Backend;
 typedef enum { IDLE, COUNTDOWN, SWITCHING, CHECKING, TRIAL, LIVE, STABILIZING, DIRECT, MODE_CHECK, MODE_TRIAL, UNPLUG_WAIT, REPLUG_WAIT, TV_ONLY } Phase;
 typedef enum { OPEN, KEEP, STOP, TICK, TOGGLE, QUIT, COEXIST, HOTPLUG } Event;
@@ -72,8 +77,12 @@ typedef struct {
     // The opt-in survives stop. The current handoff and TV identity do not.
     bool hotplug, takeover;
     Screen linkedTV, sampleMode;
-    // The observed layout is part of confirmation, never a request to configure macOS.
+    // Observed layout after verification. wantMirror is the session target for Hisense.
     bool mirrored;
+    // Default false = extend. Survives stop; not persisted. Enforced for Hisense + virtual.
+    bool wantMirror;
+    // True after a successful setLayout for the current owned display.
+    bool layoutApplied;
     bool confirmed[PROFILE_COUNT][2];
     const char *note;
     Snapshot view;
@@ -92,6 +101,8 @@ int modeScore(Screen option, ProfileID id, bool usable, bool interlaced, double 
 UndoAction undoAction(const Snapshot *v, Screen original, const ModeChange *change, bool immediate);
 bool canToggleCoexist(const Mini *m);
 bool canToggleRestore(const Mini *m);
+bool canChooseLayout(const Mini *m);
+void chooseLayout(Mini *m, bool mirror, double now);
 bool encodeRestore(char out[RESTORE_CAP], ProfileID id, Screen host, bool mirrored);
 bool decodeRestore(const char *key, size_t len, ProfileID *id, Screen *host, bool *mirrored);
 bool canSelect(const Mini *m, ProfileID id);
